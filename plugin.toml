@@ -1,6 +1,7 @@
 id = "hakanngul.playwright-bdd"
 name = "Playwright BDD"
-version = "0.1.0"
+version = "0.1.1"
+change-notes = "0.1.1 — Run Feature lens on the Feature line (and a button in the BDD panel), and formatting for .feature files, including on save (can be turned off in the plugin settings)."
 description = "Gherkin step navigation for Playwright BDD TypeScript projects: jump from a feature step to its Given/When/Then definition, see the matches in the BDD panel, and open the definition file at its line."
 authors = ["Hakan Gül"]
 license = "Apache-2.0"
