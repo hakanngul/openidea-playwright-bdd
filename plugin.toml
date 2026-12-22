@@ -48,6 +48,12 @@ category = "Playwright BDD"
 hidden = true
 
 [[contributes.commands]]
+id = "run-feature"
+title = "Playwright BDD: Run Feature"
+category = "Playwright BDD"
+hidden = true
+
+[[contributes.commands]]
 id = "refresh"
 title = "Playwright BDD: Refresh Step Index"
 category = "Playwright BDD"

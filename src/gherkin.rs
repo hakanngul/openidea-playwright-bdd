@@ -22,6 +22,8 @@ pub struct Scenario {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Feature {
     pub name: String,
+    /// 0-based line of the `Feature:` header; `None` when the file has none.
+    pub line: Option<u32>,
     pub scenarios: Vec<Scenario>,
 }
 
@@ -65,7 +67,7 @@ fn content_lines(text: &str) -> Vec<(u32, &str)> {
 }
 
 /// The step on one trimmed line, if it is one.
-fn step_at(line: &str, number: u32) -> Option<Step> {
+pub fn step_at(line: &str, number: u32) -> Option<Step> {
     for keyword in KEYWORDS {
         let Some(prefix) = line.get(..keyword.len()) else { continue };
         if !prefix.eq_ignore_ascii_case(keyword) {
@@ -100,6 +102,7 @@ pub fn feature(text: &str) -> Feature {
         }
         if let Some((_, name)) = after_prefix(line, FEATURE_PREFIXES) {
             feature.name = name.to_owned();
+            feature.line = Some(number);
             continue;
         }
         if let Some((label, name)) = after_prefix(line, SCENARIO_PREFIXES) {
@@ -161,5 +164,11 @@ mod tests {
         assert_eq!(feature.scenarios[1].name, "İlk");
         assert_eq!(feature.scenarios[1].steps.len(), 2);
         assert_eq!(feature.scenarios[2].steps[0].line, 7);
+    }
+
+    #[test]
+    fn the_feature_header_line_is_recorded() {
+        assert_eq!(feature("# language: tr\n\nÖzellik: Giriş\n  Senaryo: x\n").line, Some(2));
+        assert_eq!(feature("  Senaryo: x\n").line, None);
     }
 }

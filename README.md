@@ -7,9 +7,9 @@ Gherkin step navigation for [Playwright BDD](https://github.com/vitalets/playwri
 - **Go to definition** on a feature step opens the TypeScript step definition at its line. Steps that match more than one definition show all of them.
 - **Definitions from shared packages:** steps declared in installed npm packages (for example a shared step library in `node_modules`) are found through `package.json` entry points and relative imports.
 - **Patterns:** Cucumber Expressions (`{string}`, `{int}`, …) and regular expression literals are matched against the Gherkin text.
-- **Editor markers:** a line marker on each matched step, and a **▶ Run** code lens on each scenario.
+- **Editor markers:** a line marker on each matched step, a **▶ Run** code lens on each scenario, and a **▶ Run Feature** code lens on the `Feature:` line that runs every scenario of the feature.
 - **BDD panel:** the feature tree with each step's definitions. Click a step to open its definition, or use the ▶ buttons to run a scenario or a feature.
-- **Run window:** a scenario runs as `npx bddgen && npx playwright test --grep <scenario>` in the Playwright folder, and its output streams into OpenIDEA's Run window. Each finished scenario is printed with its steps, passed steps marked `✓` in green and failed steps `✘` in red.
+- **Run window:** a scenario runs as `npx bddgen && npx playwright test --grep <scenario>` in the Playwright folder, and a feature runs the same way with a `--grep` pattern that selects its scenarios. The output streams into OpenIDEA's Run window. Each finished scenario is printed with its steps, passed steps marked `✓` in green and failed steps `✘` in red.
 - **Step colours after a run:** the feature's steps are painted green or red from the Playwright JSON report.
 
 Every Playwright folder in the project (each folder with a `playwright.config.*` file) appears as its own Run window configuration, so a repository with several Playwright projects, such as `examples/api` and `examples/web`, can run each one separately.
@@ -25,7 +25,7 @@ Every Playwright folder in the project (each folder with a `playwright.config.*`
 | Permission | Required | Used for |
 | --- | --- | --- |
 | `project.read` | Yes (low risk) | Reading feature files, step definitions and `package.json` files in the open project |
-| `process:sh` | Optional (high risk) | Running `npx bddgen && npx playwright test` for a scenario in the Run window |
+| `process:sh` | Optional (high risk) | Running `npx bddgen && npx playwright test` for a scenario or a feature in the Run window |
 
 `process:sh` lets the plugin start a shell, which can run any command on your machine. It is requested only so that a scenario can be run from the editor, and it is limited to the command above. Without it, you can still navigate steps, use the panel and read the step index; you can grant or revoke the permission under **Settings › Plugins › Playwright BDD**.
 
@@ -37,7 +37,7 @@ Install **Playwright BDD** from the OpenIDEA marketplace (Settings › Plugins �
 
 1. Open a Playwright BDD project and open a `.feature` file.
 2. Put the caret on a step and use **Go to Definition** (or <kbd>Cmd</kbd>+click) to open its TypeScript definition.
-3. Click **▶ Run** above a scenario, or use the ▶ button in the BDD panel. The output appears in the Run window.
+3. Click **▶ Run** above a scenario, **▶ Run Feature** above the `Feature:` line, or use the ▶ buttons in the BDD panel. The output appears in the Run window.
 
 ### Commands
 
@@ -46,7 +46,7 @@ Install **Playwright BDD** from the OpenIDEA marketplace (Settings › Plugins �
 | Playwright BDD: Open BDD Panel | Shows the BDD panel (also under Tools) |
 | Playwright BDD: Refresh Step Index | Rebuilds the step index after step definitions change |
 
-**Playwright BDD: Run Scenario** is used by the code lens and is not shown in the command palette.
+**Playwright BDD: Run Scenario** and **Playwright BDD: Run Feature** are used by the code lenses and are not shown in the command palette.
 
 ## Limitations
 

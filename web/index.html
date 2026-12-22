@@ -168,7 +168,8 @@ button.link:hover { background: var(--hover); text-decoration: underline; }
   }
 
   function featureHtml(feature) {
-    return '<div class="feat"><div class="feat-hd"><span class="name">' + esc(feature.name || base(feature.path)) +
+    var run = feature.name ? '<button class="run" data-run-feature="' + esc(feature.name) + '" data-path="' + esc(feature.path) + '" title="Run feature">▶</button>' : '';
+    return '<div class="feat"><div class="feat-hd">' + run + '<span class="name">' + esc(feature.name || base(feature.path)) +
       '</span><span class="path">' + esc(feature.path) + '</span></div>' +
       (feature.scenarios || []).map(function (scenario) { return scenarioHtml(scenario, feature.path); }).join('') + '</div>';
   }
@@ -213,6 +214,11 @@ button.link:hover { background: var(--hover); text-decoration: underline; }
     if (refresh) { send({ type: 'refresh' }); return; }
     var closeRun = event.target.closest('[data-act="close-run"]');
     if (closeRun) { S.run = null; renderRunbar(); return; }
+    var runFeature = event.target.closest('[data-run-feature]');
+    if (runFeature) {
+      send({ type: 'run', path: runFeature.getAttribute('data-path'), feature: runFeature.getAttribute('data-run-feature') });
+      return;
+    }
     var run = event.target.closest('[data-run]');
     if (run) {
       send({ type: 'run', path: run.getAttribute('data-path'), scenario: run.getAttribute('data-run') });

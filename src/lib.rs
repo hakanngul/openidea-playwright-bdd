@@ -22,6 +22,7 @@ use openidea_plugin::{
     PluginLaunchConfiguration, PluginRunConfiguration, Position, Range, StyledDecoration, host, register_plugin,
 };
 use pattern::Pattern;
+use regex::Regex;
 use results::{StepStatus, TestResult};
 use serde_json::{Value, json};
 
@@ -74,7 +75,39 @@ struct Index {
     defs: Vec<LocatedDef>,
 }
 
-/// A scenario started in the Run window and not finished yet.
+/// What a run selects in a feature file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    /// One scenario, by its name.
+    Scenario(String),
+    /// Every scenario of the feature, by the feature's name.
+    Feature(String),
+}
+
+impl Target {
+    /// The name as written in the feature, without surrounding spaces.
+    fn name(&self) -> &str {
+        match self {
+            Target::Scenario(name) | Target::Feature(name) => name.trim(),
+        }
+    }
+
+    /// The `--grep` pattern. Playwright matches it against each test's title path
+    /// joined by spaces, such as `[bdd] tests/bdd/orders/siparis.feature.spec.js Shop API (DummyJSON) A profile ...`.
+    /// A feature is matched by its spec file's name and its describe segment, so a
+    /// feature with the same name in another file is not run.
+    fn grep(&self, path: &str) -> String {
+        match self {
+            Target::Scenario(_) => regex_escape(self.name()),
+            Target::Feature(_) => {
+                let file = path.rsplit('/').next().unwrap_or(path);
+                format!("(^| |/){}\\S* {} ", regex_escape(file), regex_escape(self.name()))
+            }
+        }
+    }
+}
+
+/// A scenario or feature started in the Run window and not finished yet.
 #[derive(Debug, Clone)]
 struct ActiveRun {
     /// The run id the IDE returned; `run-exited` names it.
@@ -83,7 +116,8 @@ struct ActiveRun {
     config: String,
     /// The feature file the run belongs to.
     path: String,
-    scenario: String,
+    /// The scenario or feature name, for the panel.
+    label: String,
     /// The JSON report Playwright writes (`PLAYWRIGHT_JSON_OUTPUT_NAME`).
     report: String,
 }
@@ -124,12 +158,15 @@ impl Main {
         Ok(&self.index.defs)
     }
 
-    /// Starts one scenario in the Run window: the nearest Playwright folder's
-    /// run configuration, with `--grep` for the scenario's name.
-    fn start_run(&mut self, path: &str, scenario: &str) -> Result<(), String> {
-        let scenario = scenario.trim();
-        if scenario.is_empty() {
-            return Err("This scenario has no name to filter by.".to_owned());
+    /// Starts a scenario or a feature in the Run window: the nearest Playwright
+    /// folder's run configuration, with `--grep` for the target.
+    fn start_run(&mut self, path: &str, target: &Target) -> Result<(), String> {
+        let name = target.name();
+        if name.is_empty() {
+            return Err(match target {
+                Target::Scenario(_) => "This scenario has no name to filter by.".to_owned(),
+                Target::Feature(_) => "This feature has no name to filter by.".to_owned(),
+            });
         }
         let project = host::project_of(path)
             .or_else(host::invoking_project)
@@ -147,7 +184,7 @@ impl Main {
         // The configuration's environment names this file; writing it again keeps it present.
         let _ = write_step_reporter();
         let _ = host::set_console_rules(&console_rules());
-        let args = ["--grep".to_owned(), regex_escape(scenario)];
+        let args = ["--grep".to_owned(), target.grep(path)];
         let run_id = host::start_run(&id, &args, false).map_err(|error| match error {
             Error::Denied(_) => denied_run(),
             other => format!("The run could not be started: {other}"),
@@ -156,7 +193,7 @@ impl Main {
             id: run_id,
             config: id,
             path: path.to_owned(),
-            scenario: scenario.to_owned(),
+            label: name.to_owned(),
             report,
         });
         Ok(())
@@ -186,7 +223,7 @@ impl Main {
         self.last = tests;
         let message = json!({
             "type": "run-result",
-            "payload": { "exit": exit, "passed": passed, "failed": failed, "scenario": run.scenario, "error": error, "tests": summary }
+            "payload": { "exit": exit, "passed": passed, "failed": failed, "scenario": run.label, "error": error, "tests": summary }
         })
         .to_string();
         let _ = host::post_view_message(VIEW_BDD, &message);
@@ -221,26 +258,53 @@ impl Main {
 }
 
 /// The status of each feature step line, matched to the run's scenario and
-/// step titles.
+/// step titles. A run of a whole feature reports every scenario, so each one is
+/// matched on its own.
 fn step_statuses(text: &str, tests: &[TestResult]) -> Vec<(u32, StepStatus)> {
     let mut out = Vec::new();
     for scenario in gherkin::feature(text).scenarios {
         if scenario.name.is_empty() {
             continue;
         }
-        let Some(test) = tests
-            .iter()
-            .find(|test| test.title.contains(&scenario.name) || scenario.name.contains(&test.title))
-        else {
-            continue;
-        };
         for step in scenario.steps {
-            if let Some(status) = results::step_status(test, &step.text) {
+            if let Some(status) = scenario_step_status(tests, &scenario.name, &step.text) {
                 out.push((step.line, status));
             }
         }
     }
     out
+}
+
+/// The tests of one scenario: those with its exact title; else a Scenario
+/// Outline's examples, whose titles have the example values in place of the
+/// `<placeholder>`s; else the tests whose title contains the name or is part of it.
+fn tests_of<'a>(tests: &'a [TestResult], scenario: &str) -> Vec<&'a TestResult> {
+    let exact: Vec<&TestResult> = tests.iter().filter(|test| test.title == scenario).collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    if let Some(pattern) = results::placeholder_regex(scenario).and_then(|source| Regex::new(&format!("^{source}$")).ok()) {
+        let examples: Vec<&TestResult> = tests.iter().filter(|test| pattern.is_match(&test.title)).collect();
+        if !examples.is_empty() {
+            return examples;
+        }
+    }
+    tests.iter().filter(|test| test.title.contains(scenario) || scenario.contains(&test.title)).collect()
+}
+
+/// The status of one step of a scenario in the reported tests. A Scenario
+/// Outline reports one test per example: a failed example fails the step, a
+/// passed one passes it.
+fn scenario_step_status(tests: &[TestResult], scenario: &str, step: &str) -> Option<StepStatus> {
+    let matched = tests_of(tests, scenario);
+    let statuses: Vec<StepStatus> = matched.iter().filter_map(|test| results::step_status(test, step)).collect();
+    if statuses.contains(&StepStatus::Failed) {
+        Some(StepStatus::Failed)
+    } else if statuses.contains(&StepStatus::Passed) {
+        Some(StepStatus::Passed)
+    } else {
+        statuses.first().copied()
+    }
 }
 
 /// The arguments of every Playwright run configuration: `sh -c <RUN_SCRIPT> sh`.
@@ -368,6 +432,13 @@ fn nearest_playwright_config(project: &Project, feature_path: &str) -> Option<St
     None
 }
 
+/// The `{path, <key>}` argument of a Run lens: `key` is `scenario` or `feature`.
+fn lens_argument(arg: Option<&str>, key: &str) -> Result<(String, String), Error> {
+    let raw = arg.ok_or_else(|| Error::Invalid("Run this from a Run action in a feature file.".to_owned()))?;
+    let value: Value = serde_json::from_str(raw).map_err(|e| Error::Invalid(format!("bad run argument: {e}")))?;
+    Ok((value["path"].as_str().unwrap_or("").to_owned(), value[key].as_str().unwrap_or("").to_owned()))
+}
+
 fn denied_run() -> String {
     "Running tests needs the 'process:sh' permission. Allow it in Settings › Plugins › Playwright BDD.".to_owned()
 }
@@ -474,11 +545,7 @@ impl Main {
                                 .take(3)
                                 .map(|def| json!({ "path": def.path, "line": def.line + 1 }))
                                 .collect();
-                            let status = self
-                                .last
-                                .iter()
-                                .find(|test| test.title.contains(&scenario.name) || scenario.name.contains(&test.title))
-                                .and_then(|test| results::step_status(test, &step.text));
+                            let status = scenario_step_status(&self.last, &scenario.name, &step.text);
                             json!({ "keyword": step.keyword, "text": step.text, "line": step.line + 1, "definitions": hits, "status": status.map(|s| s.as_str()) })
                         })
                         .collect();
@@ -494,7 +561,7 @@ impl Main {
                 "defs": defs.len(),
                 "steps": steps,
                 "matched": matched,
-                "run": self.runs.last().map(|run| json!({ "running": true, "scenario": run.scenario })),
+                "run": self.runs.last().map(|run| json!({ "running": true, "scenario": run.label })),
                 "message": if files.is_empty() { "No .feature files in this project." } else { "" },
             }
         })
@@ -503,20 +570,28 @@ impl Main {
 }
 
 impl LanguageFeatures for Main {
+    /// A Run Feature lens on the `Feature:` line and a Run lens on each scenario.
     fn code_lenses(&mut self, doc: &Document) -> Vec<CodeLens> {
         if !is_feature(doc) {
             return Vec::new();
         }
-        gherkin::feature(&doc.text)
-            .scenarios
-            .iter()
-            .map(|scenario| CodeLens {
-                range: Range::new(Position::new(scenario.line, 0), Position::new(scenario.line, 0)),
-                title: "▶ Run".to_owned(),
-                command: "run-scenario".to_owned(),
-                argument: Some(json!({ "path": doc.path, "scenario": scenario.name }).to_string()),
-            })
-            .collect()
+        let feature = gherkin::feature(&doc.text);
+        let mut lenses = Vec::new();
+        if let Some(line) = feature.line {
+            lenses.push(CodeLens {
+                range: Range::new(Position::new(line, 0), Position::new(line, 0)),
+                title: "▶ Run Feature".to_owned(),
+                command: "run-feature".to_owned(),
+                argument: Some(json!({ "path": doc.path, "feature": feature.name }).to_string()),
+            });
+        }
+        lenses.extend(feature.scenarios.iter().map(|scenario| CodeLens {
+            range: Range::new(Position::new(scenario.line, 0), Position::new(scenario.line, 0)),
+            title: "▶ Run".to_owned(),
+            command: "run-scenario".to_owned(),
+            argument: Some(json!({ "path": doc.path, "scenario": scenario.name }).to_string()),
+        }));
+        lenses
     }
 }
 
@@ -528,12 +603,13 @@ impl Plugin for Main {
                 Ok(None)
             }
             "run-scenario" => {
-                let raw = arg.ok_or_else(|| Error::Invalid("Run this from a scenario's Run action.".to_owned()))?;
-                let value: Value = serde_json::from_str(raw)
-                    .map_err(|e| Error::Invalid(format!("bad run argument: {e}")))?;
-                let path = value["path"].as_str().unwrap_or("");
-                let scenario = value["scenario"].as_str().unwrap_or("");
-                self.start_run(path, scenario).map_err(Error::Failed)?;
+                let (path, scenario) = lens_argument(arg, "scenario")?;
+                self.start_run(&path, &Target::Scenario(scenario)).map_err(Error::Failed)?;
+                Ok(None)
+            }
+            "run-feature" => {
+                let (path, feature) = lens_argument(arg, "feature")?;
+                self.start_run(&path, &Target::Feature(feature)).map_err(Error::Failed)?;
                 Ok(None)
             }
             "refresh" => {
@@ -615,9 +691,12 @@ impl Views for Main {
             }
             "run" => {
                 let path = message["path"].as_str().unwrap_or("");
-                let scenario = message["scenario"].as_str().unwrap_or("");
-                let reply = match self.start_run(path, scenario) {
-                    Ok(()) => json!({ "type": "run-started", "payload": { "scenario": scenario } }),
+                let target = match message["feature"].as_str() {
+                    Some(feature) => Target::Feature(feature.to_owned()),
+                    None => Target::Scenario(message["scenario"].as_str().unwrap_or("").to_owned()),
+                };
+                let reply = match self.start_run(path, &target) {
+                    Ok(()) => json!({ "type": "run-started", "payload": { "scenario": target.name() } }),
                     Err(reason) => json!({ "type": "error", "payload": { "message": reason } }),
                 }
                 .to_string();
@@ -788,7 +867,7 @@ mod tests {
         host.add_file("/project/examples/api/features/a.feature", "");
         register_configs(&host, "/project");
         let mut main = Main::default();
-        main.start_run("/project/examples/api/features/a.feature", "Token (x)").unwrap();
+        main.start_run("/project/examples/api/features/a.feature", &Target::Scenario("Token (x)".to_owned())).unwrap();
         let runs = host.configuration_runs();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].1, "playwright-examples-api");
@@ -796,7 +875,7 @@ mod tests {
         assert!(!runs[0].3);
         assert_eq!(main.runs.len(), 1);
         // The same folder's report file is shared, so a second run there waits.
-        assert!(main.start_run("/project/examples/api/features/a.feature", "other").is_err());
+        assert!(main.start_run("/project/examples/api/features/a.feature", &Target::Feature("other".to_owned())).is_err());
     }
 
     #[test]
@@ -808,7 +887,7 @@ mod tests {
         host.add_file(feature, "Özellik: x\n  Senaryo: Tokensız istek reddedilir\n    Eğer ki \"/api/orders\" adresine GET isteği atarım\n");
         register_configs(&host, "/project");
         let mut main = Main::default();
-        main.start_run(feature, "Tokensız istek reddedilir").unwrap();
+        main.start_run(feature, &Target::Scenario("Tokensız istek reddedilir".to_owned())).unwrap();
         let run_id = main.runs[0].id.clone();
         let report = main.runs[0].report.clone();
         host::fs::write_file(
@@ -852,11 +931,96 @@ mod tests {
             version: 1,
             text: "Özellik: x\n  Senaryo: İlk\n    O zaman görürüm\n  Senaryo: İkinci\n    O zaman görürüm\n".to_owned(),
         };
-        let lenses = Main::default().code_lenses(&doc);
+        let lenses: Vec<CodeLens> = Main::default().code_lenses(&doc).into_iter().filter(|lens| lens.command == "run-scenario").collect();
         assert_eq!(lenses.len(), 2);
-        assert_eq!(lenses[0].command, "run-scenario");
         assert_eq!(lenses[0].range.start.line, 1);
         assert_eq!(lenses[1].title, "▶ Run");
+    }
+
+    #[test]
+    fn a_run_feature_lens_sits_on_the_feature_line() {
+        let doc = Document {
+            path: "/p/features/a.feature".to_owned(),
+            language: "gherkin".to_owned(),
+            version: 1,
+            text: "# language: tr\nÖzellik: Sipariş\n  Senaryo: İlk\n    O zaman görürüm\n".to_owned(),
+        };
+        let lenses = Main::default().code_lenses(&doc);
+        let feature: Vec<&CodeLens> = lenses.iter().filter(|lens| lens.command == "run-feature").collect();
+        assert_eq!(feature.len(), 1);
+        assert_eq!(feature[0].range.start.line, 1);
+        assert_eq!(feature[0].title, "▶ Run Feature");
+        let argument: Value = serde_json::from_str(feature[0].argument.as_deref().unwrap()).unwrap();
+        assert_eq!(argument["feature"], "Sipariş");
+        assert_eq!(argument["path"], "/p/features/a.feature");
+        assert_eq!(lenses.iter().filter(|lens| lens.command == "run-scenario").count(), 1);
+    }
+
+    #[test]
+    fn a_file_without_a_feature_line_has_no_run_feature_lens() {
+        let doc = Document {
+            path: "/p/features/a.feature".to_owned(),
+            language: "gherkin".to_owned(),
+            version: 1,
+            text: "  Senaryo: x\n    O zaman görürüm\n".to_owned(),
+        };
+        assert!(Main::default().code_lenses(&doc).iter().all(|lens| lens.command != "run-feature"));
+    }
+
+    #[test]
+    fn a_feature_run_greps_the_spec_file_and_the_feature_name() {
+        assert_eq!(
+            Target::Feature("Shop API (DummyJSON)".to_owned()).grep("/p/examples/api/features/orders/siparis.feature"),
+            "(^| |/)siparis\\.feature\\S* Shop API \\(DummyJSON\\) "
+        );
+        assert_eq!(Target::Scenario("Token (x)".to_owned()).grep("/p/a.feature"), "Token \\(x\\)");
+    }
+
+    #[test]
+    fn a_feature_without_a_name_is_not_run() {
+        let reason = Main::default().start_run("/p/a.feature", &Target::Feature("  ".to_owned())).unwrap_err();
+        assert!(reason.contains("feature"));
+    }
+
+    #[test]
+    fn a_finished_feature_run_paints_every_scenario() {
+        let host = install().with_capabilities(&["project.read", "process:sh"]);
+        host.add_project("/project");
+        host.add_file("/project/examples/api/playwright.config.ts", "export default {};");
+        let feature = "/project/examples/api/features/orders/siparis.feature";
+        let text = "Feature: Shop API (DummyJSON)\n  Scenario: Gets profile\n    Given first\n    Then ok\n  Scenario: Wrong token\n    When second\n    Then denied\n";
+        host.add_file(feature, text);
+        register_configs(&host, "/project");
+        let mut main = Main::default();
+        main.start_run(feature, &Target::Feature("Shop API (DummyJSON)".to_owned())).unwrap();
+        let run = main.runs[0].clone();
+        assert_eq!(run.label, "Shop API (DummyJSON)");
+        host::fs::write_file(
+            &run.report,
+            r#"{"suites":[{"title":"siparis.feature","suites":[{"title":"Shop API (DummyJSON)","specs":[
+              {"title":"Gets profile","tests":[{"results":[{"status":"passed","steps":[{"title":"Given first","steps":[]},{"title":"Then ok","steps":[]}]}]}]},
+              {"title":"Wrong token","tests":[{"results":[{"status":"failed","steps":[{"title":"When second","status":"passed","steps":[]},{"title":"Then denied","status":"failed","steps":[]}]}]}]}
+            ]}]}]}"#,
+        )
+        .unwrap();
+        main.run_exited(&run.id, Some(1));
+        assert_eq!(main.last.len(), 2);
+        assert_eq!(main.last[1].status, StepStatus::Failed);
+        assert_eq!(
+            step_statuses(text, &main.last),
+            [(2, StepStatus::Passed), (3, StepStatus::Passed), (5, StepStatus::Passed), (6, StepStatus::Failed)]
+        );
+    }
+
+    #[test]
+    fn a_scenario_outline_paints_its_steps_from_every_example() {
+        let feature = "Feature: x\n  Scenario Outline: Unknown address <path> returns <status>\n    When I send a GET request to \"<path>\"\n    Then the response status is <status>\n";
+        let report = r#"{"suites":[{"specs":[
+          {"title":"Unknown address /missing returns 404","tests":[{"results":[{"status":"passed","steps":[{"title":"When I send a GET request to \"/missing\""},{"title":"Then the response status is 404"}]}]}]},
+          {"title":"Unknown address /carts/1 returns 404","tests":[{"results":[{"status":"failed","steps":[{"title":"When I send a GET request to \"/carts/1\"","status":"passed"},{"title":"Then the response status is 404","status":"failed"}]}]}]}
+        ]}]}"#;
+        let tests = results::parse(report);
+        assert_eq!(step_statuses(feature, &tests), [(2, StepStatus::Passed), (3, StepStatus::Failed)]);
     }
 
     #[test]

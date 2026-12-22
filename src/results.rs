@@ -1,6 +1,7 @@
 //! Playwright JSON results: per test, the Gherkin steps it ran and whether
 //! each passed or failed.
 
+use regex::Regex;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,16 +99,37 @@ pub fn first_error(report: &str) -> Option<String> {
 }
 
 /// The status of `step_text` in one test: its own title, or the title that
-/// contains it (playwright-bdd may prefix the keyword).
+/// contains it (playwright-bdd may prefix the keyword). In a Scenario Outline the
+/// step text has `<placeholder>`s, which match the values of each example.
 pub fn step_status(test: &TestResult, step_text: &str) -> Option<StepStatus> {
     let wanted = step_text.trim();
     if wanted.is_empty() {
         return None;
     }
+    let template = placeholder_regex(wanted).and_then(|pattern| Regex::new(&pattern).ok());
     test.steps
         .iter()
-        .find(|(title, _)| title == wanted || title.contains(wanted))
+        .find(|(title, _)| title == wanted || title.contains(wanted) || template.as_ref().is_some_and(|re| re.is_match(title)))
         .map(|(_, status)| *status)
+}
+
+/// A regular expression source for a Gherkin text with `<placeholder>`s, each
+/// standing for any text; `None` when the text has no placeholder.
+pub fn placeholder_regex(template: &str) -> Option<String> {
+    static PLACEHOLDER: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"<[^<>\s]+>").expect("valid pattern"));
+    if !PLACEHOLDER.is_match(template) {
+        return None;
+    }
+    let mut pattern = String::new();
+    let mut last = 0;
+    for found in PLACEHOLDER.find_iter(template) {
+        pattern.push_str(&regex::escape(&template[last..found.start()]));
+        pattern.push_str(".*?");
+        last = found.end();
+    }
+    pattern.push_str(&regex::escape(&template[last..]));
+    Some(pattern)
 }
 
 #[cfg(test)]
