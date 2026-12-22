@@ -1,0 +1,10 @@
+{
+  "properties": {
+    "formatOnSave": {
+      "type": "boolean",
+      "title": "Format .feature files",
+      "description": "Formats Gherkin files with the plugin's formatter (indentation, aligned tables, at most one blank line) when the IDE formats a document. When off, Format Document leaves .feature files unchanged.",
+      "default": true
+    }
+  }
+}

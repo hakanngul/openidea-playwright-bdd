@@ -48,6 +48,10 @@ Install **Playwright BDD** from the OpenIDEA marketplace (Settings â€º Plugins â
 
 **Playwright BDD: Run Scenario** and **Playwright BDD: Run Feature** are used by the code lenses and are not shown in the command palette.
 
+## Formatting
+
+The plugin provides a Gherkin formatter for `.feature` files: two-space indentation by section, aligned data tables, at most one blank line in a row, and doc strings kept as written. English and Turkish keywords are both recognised. The plugin setting **Format .feature files** (`formatOnSave`, on by default) turns the formatter off: when it is off, the formatter returns no changes. OpenIDEA runs a plugin's formatter only when it is chosen as the formatter for Gherkin in the IDE's language settings, and it reformats on save only when the IDE's own format-on-save option (Reformat code on save) is on. The plugin setting cannot start either of those.
+
 ## Limitations
 
 - TypeScript step definitions only (`Given`, `When`, `Then`, `And`, `But` calls from playwright-bdd or `@cucumber/cucumber`). Java steps are handled by the separate **Cucumber Java** plugin.
@@ -74,6 +78,7 @@ openidea-plugin check       # validate the package the way OpenIDEA will install
 | `src/pattern.rs` | Cucumber Expression and regular expression matching |
 | `src/packages.rs` | Step definitions in installed npm packages |
 | `src/results.rs` | Reads Playwright JSON reports for step colours |
+| `src/format.rs` | Gherkin formatter for Format Document and format on save |
 | `web/` | The BDD panel page |
 
 ## License

@@ -7,6 +7,7 @@
 //! report paints the feature's steps green or red. The BDD window
 //! (`web/index.html`) shows the feature tree and the same Run actions.
 
+mod format;
 mod gherkin;
 mod packages;
 mod pattern;
@@ -14,12 +15,14 @@ mod results;
 mod ts_steps;
 
 use openidea_plugin::host::Project;
-use openidea_plugin::language_features::{CodeLens, LanguageFeatures};
+use format::{FormatSettings, format_feature};
+use openidea_plugin::language_features::{CodeLens, FormatOptions, LanguageFeatures};
 use openidea_plugin::providers::{Document, LineMarker, Providers};
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
 use openidea_plugin::{
     ConsoleRule, DecorationColors, Error, Event, Invocation, LaunchConfigurations, Location, Plugin,
-    PluginLaunchConfiguration, PluginRunConfiguration, Position, Range, StyledDecoration, host, register_plugin,
+    PluginLaunchConfiguration, PluginRunConfiguration, Position, Range, StyledDecoration, TextEdit, host,
+    register_plugin,
 };
 use pattern::Pattern;
 use regex::Regex;
@@ -35,6 +38,9 @@ const MAX_CONFIGS: u32 = 64;
 /// when the plugin wrote it, the step reporter (`PW_STEP_REPORTER`). `"$@"`
 /// receives the arguments the IDE appends to the run, such as `--grep <scenario>`.
 const RUN_SCRIPT: &str = "npx bddgen && npx playwright test \"--reporter=list,json${PW_STEP_REPORTER:+,$PW_STEP_REPORTER}\" \"$@\"";
+
+/// The plugin's setting that formats `.feature` files (`settings.schema.json`).
+const SETTING_FORMAT_ON_SAVE: &str = "formatOnSave";
 
 /// The step reporter's file name in the plugin folder.
 const STEP_REPORTER_FILE: &str = "step-reporter.js";
@@ -305,6 +311,18 @@ fn scenario_step_status(tests: &[TestResult], scenario: &str, step: &str) -> Opt
     } else {
         statuses.first().copied()
     }
+}
+
+/// The position just after the last character of `text`, in UTF-16 units.
+fn end_of(text: &str) -> Position {
+    let line = text.matches('\n').count() as u32;
+    let column = text.rsplit('\n').next().unwrap_or("").encode_utf16().count() as u32;
+    Position::new(line, column)
+}
+
+/// Whether `formatOnSave` is on. An unreadable setting counts as on, its default.
+fn format_on_save_enabled() -> bool {
+    host::setting_bool(SETTING_FORMAT_ON_SAVE).unwrap_or(true)
 }
 
 /// The arguments of every Playwright run configuration: `sh -c <RUN_SCRIPT> sh`.
@@ -592,6 +610,19 @@ impl LanguageFeatures for Main {
             argument: Some(json!({ "path": doc.path, "scenario": scenario.name }).to_string()),
         }));
         lenses
+    }
+
+    /// Formats the whole document with the Gherkin formatter. Empty when the
+    /// `formatOnSave` setting is off or nothing changes.
+    fn format(&mut self, doc: &Document, _range: Option<Range>, options: FormatOptions) -> Result<Vec<TextEdit>, Error> {
+        if !is_feature(doc) || !format_on_save_enabled() {
+            return Ok(Vec::new());
+        }
+        let formatted = format_feature(&doc.text, FormatSettings { tab_size: options.tab_size, insert_spaces: options.insert_spaces });
+        if formatted == doc.text {
+            return Ok(Vec::new());
+        }
+        Ok(vec![TextEdit { range: Range::new(Position::new(0, 0), end_of(&doc.text)), text: formatted }])
     }
 }
 
@@ -1021,6 +1052,49 @@ mod tests {
         ]}]}"#;
         let tests = results::parse(report);
         assert_eq!(step_statuses(feature, &tests), [(2, StepStatus::Passed), (3, StepStatus::Failed)]);
+    }
+
+    #[test]
+    fn formatting_rewrites_the_whole_document() {
+        let _host = install();
+        let doc = Document {
+            path: "/p/features/a.feature".to_owned(),
+            language: "gherkin".to_owned(),
+            version: 1,
+            text: "Feature: X\nScenario: Y\nGiven a\n".to_owned(),
+        };
+        let edits = Main::default().format(&doc, None, FormatOptions { tab_size: 2, insert_spaces: true }).unwrap();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].range.start, Position::new(0, 0));
+        assert_eq!(edits[0].range.end, Position::new(3, 0));
+        assert_eq!(edits[0].text, "Feature: X\n  Scenario: Y\n    Given a\n");
+    }
+
+    #[test]
+    fn formatting_is_empty_when_format_on_save_is_off() {
+        let host = install();
+        host.set_setting(SETTING_FORMAT_ON_SAVE, "false");
+        let doc = Document {
+            path: "/p/features/a.feature".to_owned(),
+            language: "gherkin".to_owned(),
+            version: 1,
+            text: "Feature: X\nScenario: Y\nGiven a\n".to_owned(),
+        };
+        assert!(Main::default().format(&doc, None, FormatOptions { tab_size: 2, insert_spaces: true }).unwrap().is_empty());
+    }
+
+    #[test]
+    fn formatting_is_on_when_the_setting_is_missing_and_empty_when_nothing_changes() {
+        let _host = install();
+        let doc = Document {
+            path: "/p/features/a.feature".to_owned(),
+            language: "gherkin".to_owned(),
+            version: 1,
+            text: "Feature: X\n  Scenario: Y\n    Given a\n".to_owned(),
+        };
+        assert!(Main::default().format(&doc, None, FormatOptions { tab_size: 2, insert_spaces: true }).unwrap().is_empty());
+        let messy = Document { text: "Feature: X\nScenario: Y\nGiven a\n".to_owned(), ..doc };
+        assert_eq!(Main::default().format(&messy, None, FormatOptions { tab_size: 2, insert_spaces: true }).unwrap().len(), 1);
     }
 
     #[test]

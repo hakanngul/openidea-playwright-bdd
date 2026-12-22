@@ -20,7 +20,7 @@ optional = ["process:sh"]
 "process:sh" = "Runs a scenario's Playwright tests in the Run window: a short shell builds the BDD tests (bddgen) and then runs npx playwright test in the Playwright folder. Without it, navigation and the BDD panel still work."
 
 [[contributes.providers]]
-kinds = ["definition", "line-markers", "code-lenses"]
+kinds = ["definition", "line-markers", "code-lenses", "formatting"]
 languages = ["gherkin"]
 
 # Each Playwright folder of the project becomes a Run window configuration.
@@ -40,6 +40,9 @@ files = [
 id = "open-panel"
 title = "Playwright BDD: Open BDD Panel"
 category = "Playwright BDD"
+
+[contributes.settings]
+schema = "settings.schema.json"
 
 [[contributes.commands]]
 id = "run-scenario"
