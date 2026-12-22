@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BDD</title>
+<style>
+:root {
+  --bg: var(--openidea-bg, #1e1f22);
+  --elev: var(--openidea-bg-elevated, #23252a);
+  --fg: var(--openidea-fg, #dfe1e5);
+  --muted: var(--openidea-fg-muted, #8c8f96);
+  --border: var(--openidea-border, #393b40);
+  --accent: var(--openidea-accent, #3574f0);
+  --hover: var(--openidea-bg-hover, #2b2d30);
+  --ok: #5fb865;
+  --warn: #d9a13b;
+  --err: #e55765;
+  --mono: var(--openidea-font-mono, ui-monospace, Menlo, monospace);
+  --ui: var(--openidea-font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--fg); font: 12px/1.4 var(--ui); display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; cursor: pointer; background: var(--hover); border: 1px solid var(--border); border-radius: 4px; padding: 5px 9px; }
+button.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 2px 5px; font-size: 13px; }
+button.run { background: #2f6b3f; border-color: #2f6b3f; color: #c8f0c8; padding: 0 6px; font-size: 10px; line-height: 16px; border-radius: 3px; }
+button.run:hover { filter: brightness(1.15); }
+button.ghost:hover { color: var(--fg); }
+button.link { background: transparent; border: 0; padding: 1px 4px; color: #8ac7f0; font-family: var(--mono); font-size: 10.5px; border-radius: 3px; }
+button.link:hover { background: var(--hover); text-decoration: underline; }
+.hd { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); flex: none; }
+.hd b { font-size: 13px; }
+.sp { flex: 1; }
+.muted { color: var(--muted); }
+.chip { font-size: 11px; padding: 2px 7px; border-radius: 10px; background: var(--hover); border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+.chip.ok { color: #9fe0a4; border-color: #2f6b3f; background: #1f3a2a; }
+.chip.warn { color: #f0c987; border-color: #6b532f; background: #3a3120; }
+.scroll { flex: 1; overflow: auto; min-height: 0; }
+.feat { border-bottom: 1px solid var(--hover); }
+.feat-hd { display: flex; align-items: baseline; gap: 6px; padding: 9px 10px 4px; }
+.feat-hd .name { font-weight: 700; }
+.feat-hd .path { color: var(--muted); font-size: 10.5px; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scen { padding: 2px 0 4px; }
+.scen-hd { display: flex; align-items: baseline; gap: 6px; padding: 3px 10px 2px 16px; color: var(--muted); }
+.scen-hd .name { color: var(--fg); }
+.scen-hd .ln { font-size: 10px; }
+.step { display: flex; align-items: baseline; gap: 6px; padding: 2px 10px 2px 28px; }
+.step:hover { background: var(--hover); }
+.kw { font-weight: 600; flex: none; }
+.kw.given { color: #7fc96f; }
+.kw.when { color: #8ac7f0; }
+.kw.then { color: #c9a3f0; }
+.kw.other { color: var(--muted); }
+.txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.defs { display: flex; gap: 2px; flex: none; }
+.none { color: var(--err); font-size: 10.5px; flex: none; }
+.empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 20px; text-align: center; }
+.empty .txt { max-width: 260px; color: var(--muted); line-height: 1.5; }
+.foot { border-top: 1px solid var(--border); background: var(--elev); padding: 6px 10px; display: flex; gap: 10px; color: var(--muted); font-size: 11px; flex: none; }
+.runbar { display: flex; gap: 6px; align-items: center; padding: 5px 10px; border-bottom: 1px solid var(--border); background: var(--elev); font-size: 11px; flex: none; }
+.runbar[hidden] { display: none; }
+.spin { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--accent); display: inline-block; flex: none; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+.step.pass { background: #5fb8651f; }
+.step.fail { background: #e5576526; }
+.notice { margin: 8px 10px 0; padding: 6px 8px; border-radius: 5px; display: flex; gap: 6px; align-items: flex-start; background: #3a1f23; border: 1px solid #6b2f37; color: #f0a3ab; }
+.notice.ok { background: #1f3a2a; border-color: #2f6b3f; color: #9fe0a4; }
+</style>
+</head>
+<body>
+<div class="hd" id="hd"></div>
+<div class="runbar" id="runbar" hidden></div>
+<div class="scroll" id="main"></div>
+<div class="foot" id="foot"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var api = window.openidea;
+  var LOGO = '<svg width="18" height="18" viewBox="0 0 64 64" aria-hidden="true" style="flex:none">' +
+    '<path d="M20 16 q-6 0 -6 6 v4 q0 6 -4 6 q4 0 4 6 v4 q0 6 6 6" stroke="#3178C6" stroke-width="5" fill="none" stroke-linecap="round"/>' +
+    '<path d="M44 16 q6 0 6 6 v4 q0 6 4 6 q-4 0 -4 6 v4 q0 6 -6 6" stroke="#3178C6" stroke-width="5" fill="none" stroke-linecap="round"/>' +
+    '<path d="M27 23 L41 32 L27 41 Z" fill="#2EAD33"/></svg>';
+  var LOGO_BIG = LOGO.replace('width="18" height="18"', 'width="72" height="72"');
+
+  var S = { tree: null, error: null, notice: null, run: null };
+
+  function esc(value) {
+    return String(value === undefined || value === null ? '' : value).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function base(path) {
+    var parts = String(path || '').split('/');
+    return parts[parts.length - 1] || path || '';
+  }
+
+  function send(message) {
+    if (api) api.postMessage(JSON.stringify(message));
+  }
+
+  function keywordClass(keyword) {
+    var k = String(keyword || '').toLocaleLowerCase('tr');
+    if (k === 'given' || k === 'diyelim ki' || k === '*') return 'given';
+    if (k === 'when' || k === 'eğer ki') return 'when';
+    if (k === 'then' || k === 'o zaman') return 'then';
+    return 'other';
+  }
+
+  function onReply(text) {
+    var msg;
+    try { msg = JSON.parse(text); } catch (e) { return; }
+    if (msg.type === 'tree') {
+      S.tree = msg.payload || {};
+      S.error = null;
+      if (S.tree.run && S.tree.run.running && !(S.run && S.run.running)) {
+        S.run = { running: true, scenario: S.tree.run.scenario || '', passed: 0, failed: 0 };
+      }
+      render();
+    } else if (msg.type === 'run-started') {
+      S.run = { running: true, scenario: msg.payload.scenario || '', passed: 0, failed: 0 };
+      renderRunbar();
+    } else if (msg.type === 'run-result') {
+      S.run = {
+        running: false,
+        scenario: msg.payload.scenario || '',
+        passed: msg.payload.passed || 0,
+        failed: msg.payload.failed || 0,
+        error: msg.payload.error || ''
+      };
+      if (msg.payload.error) S.notice = { ok: false, text: msg.payload.error };
+      renderRunbar();
+      send({ type: 'tree' });
+    } else if (msg.type === 'error') {
+      S.notice = { ok: false, text: (msg.payload && msg.payload.message) || 'The action failed.' };
+      render();
+    }
+  }
+
+  function renderHeader() {
+    var t = S.tree || {};
+    document.getElementById('hd').innerHTML = LOGO + '<b>Playwright BDD</b>' +
+      (t.defs ? '<span class="chip ok">' + t.defs + ' definitions</span>' : '') +
+      '<span class="sp"></span><button class="ghost" data-act="refresh" title="Reindex">\u21bb</button>';
+  }
+
+  function stepHtml(step) {
+    var defs = step.definitions || [];
+    var status = step.status === 'passed' ? ' pass' : step.status === 'failed' ? ' fail' : '';
+    var right = defs.length
+      ? '<span class="defs">' + defs.map(function (d) {
+          return '<button class="link" data-open="' + esc(d.path) + '" data-line="' + esc(d.line) + '">' + esc(base(d.path)) + ':' + esc(d.line) + '</button>';
+        }).join('') + '</span>'
+      : '<span class="none">no definition</span>';
+    return '<div class="step' + status + '"><span class="kw ' + keywordClass(step.keyword) + '">' + esc(step.keyword) + '</span>' +
+      '<span class="txt" title="' + esc(step.text) + '">' + esc(step.text) + '</span>' + right + '</div>';
+  }
+
+  function scenarioHtml(scenario, featurePath) {
+    return '<div class="scen"><div class="scen-hd"><button class="run" data-run="' + esc(scenario.name) + '" data-path="' + esc(featurePath) +
+      '" title="Run scenario">▶</button><span class="name">' + esc(scenario.name || 'Scenario') +
+      '</span><span class="ln">:' + esc(scenario.line) + '</span></div>' +
+      (scenario.steps || []).map(stepHtml).join('') + '</div>';
+  }
+
+  function featureHtml(feature) {
+    return '<div class="feat"><div class="feat-hd"><span class="name">' + esc(feature.name || base(feature.path)) +
+      '</span><span class="path">' + esc(feature.path) + '</span></div>' +
+      (feature.scenarios || []).map(function (scenario) { return scenarioHtml(scenario, feature.path); }).join('') + '</div>';
+  }
+
+  function renderRunbar() {
+    var el = document.getElementById('runbar');
+    var r = S.run;
+    if (!r) { el.hidden = true; return; }
+    el.hidden = false;
+    var none = !r.running && !r.passed && !r.failed && !r.error;
+    var state = r.running
+      ? '<span class="spin"></span><span>Running \u201c' + esc(r.scenario) + '\u201d\u2026</span>'
+      : '<span class="chip ' + (r.failed || none ? 'warn' : 'ok') + '">' + (r.failed ? r.failed + ' failed' : none ? 'no tests' : 'passed') + '</span>' +
+        '<span class="muted">' + r.passed + ' passed \u00b7 ' + r.failed + ' failed</span>';
+    el.innerHTML = state + '<span class="sp"></span>' + (r.running ? '' : '<button class="ghost" data-act="close-run">\u2715</button>');
+  }
+
+  function render() {
+    renderHeader();
+    renderRunbar();
+    var t = S.tree;
+    var main = document.getElementById('main');
+    var foot = document.getElementById('foot');
+    var notice = S.notice ? '<div class="notice' + (S.notice.ok ? ' ok' : '') + '">' + esc(S.notice.text) + '</div>' : '';
+    if (!t) {
+      main.innerHTML = notice + '<div class="empty">' + LOGO_BIG + '<div class="txt">Reading the project…</div></div>';
+      foot.innerHTML = '';
+      return;
+    }
+    var features = t.features || [];
+    if (!features.length) {
+      main.innerHTML = notice + '<div class="empty">' + LOGO_BIG + '<div class="txt">' + esc(t.message || 'No .feature files in this project.') + '</div></div>';
+    } else {
+      main.innerHTML = notice + features.map(featureHtml).join('');
+    }
+    foot.innerHTML = '<span>' + esc(t.steps) + ' steps</span><span>' + esc(t.matched) + ' matched</span>' +
+      (t.steps > t.matched ? '<span class="chip warn">' + (t.steps - t.matched) + ' unmatched</span>' : '');
+  }
+
+  document.addEventListener('click', function (event) {
+    var refresh = event.target.closest('[data-act="refresh"]');
+    if (refresh) { send({ type: 'refresh' }); return; }
+    var closeRun = event.target.closest('[data-act="close-run"]');
+    if (closeRun) { S.run = null; renderRunbar(); return; }
+    var run = event.target.closest('[data-run]');
+    if (run) {
+      send({ type: 'run', path: run.getAttribute('data-path'), scenario: run.getAttribute('data-run') });
+      return;
+    }
+    var open = event.target.closest('[data-open]');
+    if (open) {
+      send({ type: 'open', path: open.getAttribute('data-open'), line: parseInt(open.getAttribute('data-line'), 10) || 1 });
+    }
+  });
+
+  if (api) api.onMessage(onReply);
+  render();
+  send({ type: 'tree' });
+})();
+</script>
+</body>
+</html>

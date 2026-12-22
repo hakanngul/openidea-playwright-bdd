@@ -1,0 +1,64 @@
+id = "hakanngul.playwright-bdd"
+name = "Playwright BDD"
+version = "0.1.0"
+description = "Gherkin step navigation for Playwright BDD TypeScript projects: jump from a feature step to its Given/When/Then definition, see the matches in the BDD panel, and open the definition file at its line."
+authors = ["Hakan Gül"]
+license = "Apache-2.0"
+# Marketplace categories (up to 3): languages, themes, icon-themes, linters,
+# vcs, ai, frameworks, tools, other.
+categories = ["frameworks", "tools"]
+icon = "icon.svg"
+engines.openidea = "^1.24"
+wasm = "dist/plugin.wasm"
+activation = ["on-language:gherkin"]
+
+[capabilities]
+required = ["project.read"]
+optional = ["process:sh"]
+
+[capabilities.reasons]
+"process:sh" = "Runs a scenario's Playwright tests in the Run window: a short shell builds the BDD tests (bddgen) and then runs npx playwright test in the Playwright folder. Without it, navigation and the BDD panel still work."
+
+[[contributes.providers]]
+kinds = ["definition", "line-markers", "code-lenses"]
+languages = ["gherkin"]
+
+# Each Playwright folder of the project becomes a Run window configuration.
+# Projects without a root marker file are not asked, so package.json is listed too.
+[[contributes.runConfigurations]]
+files = [
+    "package.json",
+    "playwright.config.ts",
+    "playwright.config.js",
+    "playwright.config.mjs",
+    "playwright.config.cjs",
+    "playwright.config.mts",
+    "playwright.config.cts",
+]
+
+[[contributes.commands]]
+id = "open-panel"
+title = "Playwright BDD: Open BDD Panel"
+category = "Playwright BDD"
+
+[[contributes.commands]]
+id = "run-scenario"
+title = "Playwright BDD: Run Scenario"
+category = "Playwright BDD"
+hidden = true
+
+[[contributes.commands]]
+id = "refresh"
+title = "Playwright BDD: Refresh Step Index"
+category = "Playwright BDD"
+
+[[contributes.views]]
+id = "bdd"
+title = "BDD"
+icon = "icon.svg"
+location = "right"
+web = "web/index.html"
+
+[[contributes.menus]]
+menu = "tools"
+command = "open-panel"
