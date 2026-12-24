@@ -1,0 +1,25 @@
+# The VS Code engine: the plugin's own parsing, matching, results and formatting modules
+# (../../src, included by path) compiled to wasm32-unknown-unknown, plus the editor logic
+# of src/lib.rs that the VS Code extension needs. Its own [workspace] keeps it out of the
+# plugin's workspace.
+[package]
+name = "playwright-bdd-engine"
+version = "0.1.1"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+regex = "1"
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

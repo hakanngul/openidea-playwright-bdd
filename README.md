@@ -5,7 +5,8 @@ Gherkin step navigation for [Playwright BDD](https://github.com/vitalets/playwri
 ## Features
 
 - **Go to definition** on a feature step opens the TypeScript step definition at its line. Steps that match more than one definition show all of them.
-- **Definitions from shared packages:** steps declared in installed npm packages (for example a shared step library in `node_modules`) are found through `package.json` entry points and relative imports.
+- **Definitions from shared packages:** steps declared in installed npm packages (for example a shared step library in `node_modules`) are found through `package.json` entry points and relative imports, also next to the project's own steps. A package definition is used only for a step that no project definition matches.
+- **Generated files are ignored:** `bddgen` output (`.features-gen/`, or a file that starts with `// Generated from:`) is not listed as a step definition.
 - **Patterns:** Cucumber Expressions (`{string}`, `{int}`, …) and regular expression literals are matched against the Gherkin text.
 - **Editor markers:** a line marker on each matched step, a **▶ Run** code lens on each scenario, and a **▶ Run Feature** code lens on the `Feature:` line that runs every scenario of the feature.
 - **BDD panel:** the feature tree with each step's definitions. Click a step to open its definition, or use the ▶ buttons to run a scenario or a feature.
@@ -77,6 +78,7 @@ openidea-plugin check       # validate the package the way OpenIDEA will install
 | `src/ts_steps.rs` | TypeScript step definition scanner |
 | `src/pattern.rs` | Cucumber Expression and regular expression matching |
 | `src/packages.rs` | Step definitions in installed npm packages |
+| `src/generated.rs` | Recognising `bddgen` output |
 | `src/results.rs` | Reads Playwright JSON reports for step colours |
 | `src/format.rs` | Gherkin formatter for Format Document and format on save |
 | `web/` | The BDD panel page |

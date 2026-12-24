@@ -1,0 +1,93 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Gherkin",
+  "scopeName": "source.gherkin",
+  "patterns": [
+    {
+      "include": "#comment"
+    },
+    {
+      "include": "#docstring"
+    },
+    {
+      "include": "#tags"
+    },
+    {
+      "include": "#header"
+    },
+    {
+      "include": "#step"
+    },
+    {
+      "include": "#table"
+    }
+  ],
+  "repository": {
+    "comment": {
+      "match": "^\\s*#.*$",
+      "name": "comment.line.number-sign.gherkin"
+    },
+    "tags": {
+      "match": "(?<=^|\\s)@[^\\s@]+",
+      "name": "entity.name.tag.gherkin"
+    },
+    "header": {
+      "match": "^(\\s*)(Scenario Template|Scenario Outline|Senaryo Taslağı|Senaryo şablonu|Senaryo taslağı|Background|Arka Plan|Scenarios|Scenario|Örnekler|Examples|Değerler|Senaryo|Yetenek|Example|Özellik|Feature|Geçmiş|Kural|Örnek|Rule)(:)(.*)$",
+      "captures": {
+        "2": {
+          "name": "keyword.control.header.gherkin"
+        },
+        "3": {
+          "name": "punctuation.separator.colon.gherkin"
+        },
+        "4": {
+          "name": "entity.name.section.gherkin"
+        }
+      }
+    },
+    "step": {
+      "match": "^(\\s*)(Varsayılan olarak|Netice itibariyle|Kabul edelim ki|Farz edelim ki|Buna ek olarak|Bunun üzerine|Varsayalım ki|Buna mukabil|Biliniyor ki|Sonuç olarak|Halihazırda|Başlangıçta|Buna binaen|Ne zaman ki|Bu durumda|Aksi halde|Diyelim ki|O takdirde|Daha önce|Beklenen|Meğer ki|Şu halde|İlaveten|Ne zaman|Sistemde|Geçmişte|O zaman|Böylece|Önceden|Eğer ki|Yalnız|Ayrıca|Hem de|Bir de|Mevcut|Fakat|Şayet|Lakin|Given|Zaten|Ancak|When|Then|Eğer|And|But|Ama|Ve|\\*)(\\s+)(.*)$",
+      "captures": {
+        "2": {
+          "name": "keyword.control.step.gherkin"
+        },
+        "4": {
+          "patterns": [
+            {
+              "include": "#string"
+            },
+            {
+              "include": "#placeholder"
+            }
+          ]
+        }
+      }
+    },
+    "docstring": {
+      "begin": "^\\s*(\"\"\"|```)",
+      "end": "^\\s*\\1",
+      "name": "string.quoted.docstring.gherkin"
+    },
+    "table": {
+      "match": "^\\s*\\|.*\\|\\s*$",
+      "name": "markup.other.table.gherkin",
+      "patterns": [
+        {
+          "match": "\\|",
+          "name": "punctuation.separator.table.gherkin"
+        },
+        {
+          "include": "#placeholder"
+        }
+      ]
+    },
+    "string": {
+      "match": "\"[^\"\\n]*\"",
+      "name": "string.quoted.double.gherkin"
+    },
+    "placeholder": {
+      "match": "<[^<>\\s]+>",
+      "name": "variable.parameter.placeholder.gherkin"
+    }
+  }
+}

@@ -1,0 +1,197 @@
+{
+  "name": "playwright-bdd",
+  "displayName": "Playwright BDD",
+  "description": "Gherkin step navigation for Playwright BDD TypeScript projects: jump from a feature step to its Given/When/Then definition, see the matches in the BDD panel, and run or debug a scenario or a feature from the editor gutter, with breakpoints in feature files.",
+  "version": "0.2.0",
+  "publisher": "testfly",
+  "license": "Apache-2.0",
+  "author": {
+    "name": "Hakan Gül"
+  },
+  "homepage": "https://github.com/hakanngul/openidea-playwright-bdd",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hakanngul/openidea-playwright-bdd.git",
+    "directory": "vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/hakanngul/openidea-playwright-bdd/issues"
+  },
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#1e1e1e",
+    "theme": "dark"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Testing",
+    "Formatters"
+  ],
+  "keywords": [
+    "playwright",
+    "playwright-bdd",
+    "bdd",
+    "gherkin",
+    "cucumber",
+    "feature",
+    "step definitions",
+    "testing",
+    "typescript"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Playwright BDD reads feature and TypeScript files and provides editor features in any workspace. Running scenarios starts npx and Playwright, which needs a trusted workspace."
+    },
+    "virtualWorkspaces": false
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onLanguage:gherkin",
+    "workspaceContains:**/*.feature"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "gherkin",
+        "aliases": [
+          "Gherkin",
+          "Cucumber"
+        ],
+        "extensions": [
+          ".feature"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "gherkin",
+        "scopeName": "source.gherkin",
+        "path": "./syntaxes/gherkin.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "playwrightBdd.openPanel",
+        "title": "Open BDD Panel",
+        "category": "Playwright BDD"
+      },
+      {
+        "command": "playwrightBdd.refresh",
+        "title": "Refresh Step Index",
+        "category": "Playwright BDD",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "playwrightBdd.runScenario",
+        "title": "Run Scenario",
+        "category": "Playwright BDD"
+      },
+      {
+        "command": "playwrightBdd.runFeature",
+        "title": "Run Feature",
+        "category": "Playwright BDD"
+      },
+      {
+        "command": "playwrightBdd.openLocation",
+        "title": "Open Location",
+        "category": "Playwright BDD"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "playwrightBdd",
+          "title": "Playwright BDD",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "playwrightBdd": [
+        {
+          "type": "webview",
+          "id": "playwrightBdd.panel",
+          "name": "BDD",
+          "icon": "media/activity.svg",
+          "contextualTitle": "Playwright BDD"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "playwrightBdd.refresh",
+          "when": "view == playwrightBdd.panel",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "playwrightBdd.runScenario",
+          "when": "false"
+        },
+        {
+          "command": "playwrightBdd.runFeature",
+          "when": "false"
+        },
+        {
+          "command": "playwrightBdd.openLocation",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Playwright BDD",
+      "properties": {
+        "playwrightBdd.formatOnSave": {
+          "type": "boolean",
+          "default": true,
+          "title": "Format .feature files",
+          "description": "Formats Gherkin files with the plugin's formatter (indentation, aligned tables, at most one blank line) when a format command runs. When off, Format Document leaves .feature files unchanged. Format on save also needs editor.formatOnSave for Gherkin and this extension chosen as the formatter."
+        },
+        "playwrightBdd.codeLens": {
+          "type": "boolean",
+          "default": false,
+          "title": "Run CodeLens",
+          "description": "Shows ▶ Run text above Feature and Scenario lines in feature files. The run icons in the gutter do not depend on it."
+        }
+      }
+    },
+    "breakpoints": [
+      {
+        "language": "gherkin"
+      },
+      {
+        "language": "cucumber"
+      }
+    ]
+  },
+  "scripts": {
+    "build:engine": "cargo build --manifest-path engine/Cargo.toml --target wasm32-unknown-unknown --release && node scripts/copy-engine.mjs",
+    "build:assets": "node scripts/copy-panel.mjs",
+    "build:ext": "node esbuild.mjs",
+    "build": "npm run build:engine && npm run build:assets && npm run build:ext",
+    "test:engine": "cargo test --manifest-path engine/Cargo.toml",
+    "test:unit": "npm run build && tsc -p tsconfig.test.json && node --test out-test/test/unit/bridge.test.js out-test/test/unit/buildProcess.test.js out-test/test/unit/debugLaunch.test.js out-test/test/unit/generated.test.js out-test/test/unit/packageSteps.test.js out-test/test/unit/panelHtml.test.js out-test/test/unit/testing.test.js",
+    "test:integration": "npm run build && tsc -p tsconfig.test.json && node out-test/test/integration/runTest.js",
+    "test": "npm run test:engine && npm run test:unit && npm run test:integration",
+    "typecheck": "tsc --noEmit",
+    "package": "npm run build && vsce package --no-dependencies",
+    "vscode:prepublish": "npm run build"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.7",
+    "@types/node": "^20.14.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/test-electron": "^2.4.1",
+    "@vscode/vsce": "^3.6.0",
+    "esbuild": "^0.25.0",
+    "mocha": "^10.8.2",
+    "typescript": "^5.6.0"
+  }
+}
