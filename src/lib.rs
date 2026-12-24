@@ -8,6 +8,7 @@
 //! (`web/index.html`) shows the feature tree and the same Run actions.
 
 mod format;
+mod generated;
 mod gherkin;
 mod package_paths;
 mod packages;
@@ -29,6 +30,7 @@ use pattern::Pattern;
 use regex::Regex;
 use results::{StepStatus, TestResult};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 pub const VIEW_BDD: &str = "bdd";
 const MAX_TS_FILES: u32 = 4000;
@@ -73,6 +75,8 @@ struct LocatedDef {
     line: u32,
     column: u32,
     pattern: Pattern,
+    /// Found in an installed package; used only when no project definition matches.
+    fallback: bool,
 }
 
 #[derive(Default)]
@@ -153,13 +157,12 @@ impl Main {
         let mut files = project.find_files("**/*.ts", MAX_TS_FILES)?;
         files.extend(project.find_files("**/*.js", MAX_TS_FILES)?);
         files.retain(|path| !path.contains("/node_modules/") && !path.contains("/dist/") && !path.ends_with(".d.ts"));
-        let mut defs = read_definitions(project, &files);
-        if defs.is_empty() {
-            // A shared step library may live in an installed package. The
-            // file walk skips node_modules, so follow package entry points.
-            for (path, def) in packages::package_definitions(project) {
-                defs.push(LocatedDef { path, line: def.line, column: def.column, pattern: def.pattern });
-            }
+        let (mut defs, imported) = read_definitions(project, &root, &files);
+        // A shared step library in an installed package can add steps next to
+        // the project's own. The file walk skips node_modules, so follow
+        // package entry points.
+        for (path, def) in packages::package_definitions(project, &imported) {
+            defs.push(LocatedDef { path, line: def.line, column: def.column, pattern: def.pattern, fallback: true });
         }
         self.index = Index { root: Some(root), generation, defs };
         Ok(&self.index.defs)
@@ -462,20 +465,29 @@ fn denied_run() -> String {
     "Running tests needs the 'process:sh' permission. Allow it in Settings › Plugins › Playwright BDD.".to_owned()
 }
 
-fn read_definitions(project: &Project, files: &[String]) -> Vec<LocatedDef> {
+/// The definitions of the project's own files, and the packages those files
+/// import.
+fn read_definitions(project: &Project, root: &str, files: &[String]) -> (Vec<LocatedDef>, BTreeSet<String>) {
     let mut defs = Vec::new();
+    let mut imported = BTreeSet::new();
     for path in files {
         let Ok(text) = project.read_file(path) else { continue };
+        // bddgen output (the generated spec files) is not a place where steps are defined.
+        if generated::is_generated(&relative_to(root, path), &text) {
+            continue;
+        }
+        imported.extend(package_paths::imported_packages(&text));
         for def in ts_steps::step_definitions(&text) {
-            defs.push(LocatedDef { path: path.clone(), line: def.line, column: def.column, pattern: def.pattern });
+            defs.push(LocatedDef { path: path.clone(), line: def.line, column: def.column, pattern: def.pattern, fallback: false });
         }
     }
-    defs
+    (defs, imported)
 }
 
-/// The definitions whose pattern matches a step text.
+/// The definitions whose pattern matches a step text: the project's own ones,
+/// or those of installed packages when it has none for this step.
 fn matching<'a>(defs: &'a [LocatedDef], text: &str) -> Vec<&'a LocatedDef> {
-    defs.iter().filter(|def| def.pattern.matches(text)).collect()
+    package_paths::prefer_own(defs.iter().filter(|def| def.pattern.matches(text)), |def| def.fallback)
 }
 
 fn location(def: &LocatedDef) -> Location {
@@ -808,6 +820,61 @@ mod tests {
             value["payload"]["features"][0]["scenarios"][0]["steps"][0]["definitions"][0]["path"],
             "/project/steps/a.ts"
         );
+    }
+
+    fn step_doc(text: &str) -> Document {
+        Document { path: "/project/features/a.feature".to_owned(), language: "gherkin".to_owned(), version: 1, text: text.to_owned() }
+    }
+
+    fn add_package(host: &MockHost, name: &str, main: &str, source: &str) {
+        host.add_file(&format!("/project/node_modules/{name}/package.json"), &format!(r#"{{"main":"{main}"}}"#));
+        host.add_file(&format!("/project/node_modules/{name}/{main}"), source);
+    }
+
+    #[test]
+    fn package_steps_are_used_next_to_project_steps_which_win() {
+        let host = install();
+        host.add_file("/project/package.json", r#"{"dependencies":{"pw-lib":"1"}}"#);
+        add_package(&host, "pw-lib", "steps.js", "Then('the response status is {int}', s);\nGiven('I open the shop', o);\n");
+        host.add_file("/project/steps/shop.ts", "Given('I open the shop', f);\n");
+        let doc = step_doc("    Then the response status is 401\n    Given I open the shop\n");
+        let mut main = Main::default();
+        let shared = main.definition(&doc, Position::new(0, 8));
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].path, "/project/node_modules/pw-lib/steps.js");
+        let own = main.definition(&doc, Position::new(1, 8));
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].path, "/project/steps/shop.ts");
+        let targets: Vec<String> = main.line_markers(&doc).into_iter().map(|m| m.target.unwrap().path).collect();
+        assert_eq!(targets, ["/project/node_modules/pw-lib/steps.js", "/project/steps/shop.ts"]);
+    }
+
+    #[test]
+    fn an_imported_step_library_is_read_before_a_large_package_uses_up_the_file_limit() {
+        let host = install();
+        host.add_file("/project/package.json", r#"{"dependencies":{"aaa-big":"1","playwright-bdd":"1","zzz-steps":"1"}}"#);
+        add_package(&host, "aaa-big", "f0.js", "import './f1.js';\n");
+        for i in 1..250 {
+            host.add_file(&format!("/project/node_modules/aaa-big/f{i}.js"), &format!("import './f{}.js';\n", i + 1));
+        }
+        add_package(&host, "zzz-steps", "steps.js", "Then('the response status is {int}', s);\n");
+        host.add_file("/project/steps/setup.ts", "import { steps } from 'zzz-steps/bdd';\n");
+        let found = Main::default().definition(&step_doc("    Then the response status is 401\n"), Position::new(0, 8));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, "/project/node_modules/zzz-steps/steps.js");
+    }
+
+    #[test]
+    fn bddgen_output_is_not_indexed_as_step_definitions() {
+        let host = install();
+        let call = "  Given('I open the shop', async () => {});\n";
+        host.add_file("/project/.features-gen/a.feature.spec.js", call);
+        host.add_file("/project/tests/bdd/a.feature.spec.js", &format!("// Generated from: features/a.feature\n{call}"));
+        let doc = step_doc("    Given I open the shop\n");
+        assert!(Main::default().definition(&doc, Position::new(0, 8)).is_empty());
+        host.add_file("/project/steps/shop.ts", call);
+        let found = Main::default().definition(&doc, Position::new(0, 8));
+        assert_eq!(found.iter().map(|l| l.path.as_str()).collect::<Vec<_>>(), ["/project/steps/shop.ts"]);
     }
 
     #[test]

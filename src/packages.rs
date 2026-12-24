@@ -7,23 +7,18 @@ use std::collections::BTreeSet;
 
 use openidea_plugin::host::Project;
 
-use crate::package_paths::{dependencies, entry_files, relative_imports, resolve_import};
+use crate::package_paths::{MAX_FILES, entry_files, relative_imports, resolve_import, scan_order};
 use crate::ts_steps::{self, TsStepDef};
 
-/// Packages and files are bounded: a project may depend on hundreds.
-pub const MAX_PACKAGES: usize = 40;
-pub const MAX_FILES: usize = 200;
-
 /// Every step definition found in the project's installed packages, with the
-/// file that holds it.
-pub fn package_definitions(project: &Project) -> Vec<(String, TsStepDef)> {
+/// file that holds it. `imported` names the packages the project's files import.
+pub fn package_definitions(project: &Project, imported: &BTreeSet<String>) -> Vec<(String, TsStepDef)> {
     let mut out = Vec::new();
     let Ok(root) = project.root() else { return out };
     let root = root.trim_end_matches('/');
     let Ok(manifest) = project.read_file(&format!("{root}/package.json")) else { return out };
-    let packages = dependencies(&manifest);
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    for package in packages.into_iter().take(MAX_PACKAGES) {
+    for package in scan_order(&manifest, imported) {
         let dir = format!("{root}/node_modules/{package}");
         let Ok(meta) = project.read_file(&format!("{dir}/package.json")) else { continue };
         let mut queue = entry_files(&meta, &dir);
@@ -50,12 +45,26 @@ pub fn package_definitions(project: &Project) -> Vec<(String, TsStepDef)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::package_paths::{dependencies, imported_packages};
     use openidea_plugin::mock::MockHost;
 
     #[test]
     fn reads_dependency_names() {
         let deps = dependencies(r#"{"dependencies":{"a":"1"},"devDependencies":{"b":"2"}}"#);
         assert_eq!(deps, ["a", "b"]);
+    }
+
+    #[test]
+    fn package_names_are_read_from_imports_without_relative_paths() {
+        let text = "import { a } from \"@scope/lib/bdd\";\nimport \"side\";\nconst b = require('other');\nawait import('lazy');\nexport * from \"./local\";\n";
+        assert_eq!(imported_packages(text), ["@scope/lib", "side", "other", "lazy"]);
+    }
+
+    #[test]
+    fn framework_packages_are_skipped_and_imported_ones_come_first() {
+        let manifest = r#"{"dependencies":{"a":"1","b":"1","playwright-bdd":"1","typescript":"1"},"devDependencies":{"@playwright/test":"1","@types/node":"1","playwright":"1"}}"#;
+        let imported = BTreeSet::from(["b".to_owned()]);
+        assert_eq!(scan_order(manifest, &imported), ["b", "a"]);
     }
 
     #[test]
@@ -96,7 +105,7 @@ mod tests {
             "const TEXT = { tr: { open: \"{string} sayfasını açarım\" } };\nconst text = TEXT.tr;\nGiven(text.open, async () => {});\n",
         );
         let project = openidea_plugin::host::projects().unwrap().into_iter().next().unwrap();
-        let defs = package_definitions(&project);
+        let defs = package_definitions(&project, &BTreeSet::new());
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].0, "/project/node_modules/pw-lib/dist/steps.js");
         assert_eq!(defs[0].1.pattern, crate::pattern::Pattern::Expression("{string} sayfasını açarım".to_owned()));

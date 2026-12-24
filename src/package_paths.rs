@@ -1,10 +1,51 @@
 //! Pure helpers for finding a package's step definitions without the plugin
-//! host: dependency names, entry files, relative imports and their candidate
-//! files. `packages.rs` walks the project with them; the VS Code engine reuses
-//! them through `vscode/engine`.
+//! host: which packages to read and in what order, entry files, relative imports
+//! and their candidate files, and when a package definition counts.
+//! `packages.rs` walks the project with them; the VS Code engine reuses them
+//! through `vscode/engine`.
+
+use std::collections::BTreeSet;
 
 use regex::Regex;
 use serde_json::Value;
+
+/// Packages and files are bounded: a project may depend on hundreds.
+pub const MAX_PACKAGES: usize = 40;
+pub const MAX_FILES: usize = 200;
+
+/// The packages to read: the dependencies of `manifest`, those the project's
+/// files import first, so the file limit is spent on them before the others.
+pub fn scan_order(manifest: &str, imported: &BTreeSet<String>) -> Vec<String> {
+    let mut names = dependencies(manifest);
+    names.retain(|name| !has_no_steps(name));
+    names.sort_by_key(|name| !imported.contains(name));
+    names.truncate(MAX_PACKAGES);
+    names
+}
+
+/// The test framework and type packages. They define no steps and would use up
+/// the file limit.
+fn has_no_steps(name: &str) -> bool {
+    name.starts_with("@types/")
+        || name.starts_with("@playwright/")
+        || matches!(name, "playwright" | "playwright-core" | "playwright-bdd" | "typescript")
+}
+
+/// The package names a JS/TS file imports: `from 'x'`, `import 'x'`,
+/// `import('x')` and `require('x')`. Relative paths are not package names.
+pub fn imported_packages(text: &str) -> Vec<String> {
+    let Ok(re) = Regex::new(r#"(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']((?:@[\w.-]+/)?[\w-][\w.-]*)"#) else {
+        return Vec::new();
+    };
+    re.captures_iter(text).map(|capture| capture[1].to_owned()).collect()
+}
+
+/// Of the definitions that match a step, the project's own ones; those of
+/// installed packages only when the project has none for this step.
+pub fn prefer_own<'a, T>(matches: impl Iterator<Item = &'a T>, from_package: impl Fn(&T) -> bool) -> Vec<&'a T> {
+    let (packages, own): (Vec<&T>, Vec<&T>) = matches.partition(|def| from_package(def));
+    if own.is_empty() { packages } else { own }
+}
 
 /// Names under dependencies and devDependencies.
 pub fn dependencies(manifest: &str) -> Vec<String> {
