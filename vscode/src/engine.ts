@@ -123,9 +123,12 @@ export class PlaywrightEngine {
     this.request('reset');
   }
 
-  /** Adds the step definitions of one TypeScript file; returns how many it has. */
-  scan(path: string, text: string): number {
-    return this.request<{ count: number }>('scan', { path, text }).count;
+  /**
+   * Adds the step definitions of one TypeScript or JavaScript file; returns how many it has. A
+   * definition from an installed package counts only for steps no project definition matches.
+   */
+  scan(path: string, text: string, fromPackage = false): number {
+    return this.request<{ count: number }>('scan', { path, text, package: fromPackage }).count;
   }
 
   /** Every definition of the step on `line` (0-based) of a feature. */
@@ -150,6 +153,11 @@ export class PlaywrightEngine {
     return this.request<RunSummary>('results', { report });
   }
 
+  /** The 0-based lines that hold a step: the only ones that take a breakpoint. */
+  stepLines(text: string): number[] {
+    return this.request<{ lines: number[] }>('stepLines', { text }).lines;
+  }
+
   statuses(text: string): { line: number; status: StepStatus }[] {
     return this.request<{ statuses: { line: number; status: StepStatus }[] }>('statuses', { text }).statuses;
   }
@@ -166,6 +174,22 @@ export class PlaywrightEngine {
   /** The source of the step reporter that prints each scenario's steps. */
   reporterSource(): string {
     return this.request<{ source: string }>('reporter').source;
+  }
+
+  /** True when a project file is bddgen output; `relPath` is relative to the workspace folder. */
+  isGenerated(relPath: string, text: string): boolean {
+    // Only the first line matters, so the rest of the file stays out of the request.
+    return this.request<{ generated: boolean }>('generated', { path: relPath, text: text.slice(0, 300) }).generated;
+  }
+
+  /** The package names a file imports. */
+  importedPackages(text: string): string[] {
+    return this.request<{ names: string[] }>('importedPackages', { text }).names;
+  }
+
+  /** The dependencies of a package.json to read for steps, imported ones first, and the file limit. */
+  packages(manifest: string, imported: Iterable<string>): { names: string[]; maxFiles: number } {
+    return this.request('packages', { text: manifest, imported: [...imported] });
   }
 
   dependencies(manifest: string): string[] {

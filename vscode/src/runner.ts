@@ -3,13 +3,16 @@
 // scenario or feature. The command arguments come from the engine (`plan` in src/lib.rs). The run
 // is written to a terminal that renders colours: passed steps in green, failed ones in red.
 // Stopping the terminal, pressing Ctrl+C in it, or closing it ends the run and every process it
-// started. Nothing runs in a workspace that is not trusted.
+// started. A debug run starts Playwright under the JavaScript debugger instead (debug.ts).
+// Nothing runs in a workspace that is not trusted.
 
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { FORCE_COLOR_ENV, StepColourer, spawnInOwnGroup, stopProcessTree, toTerminalNewlines } from './buildProcess';
-import { EngineError, PlaywrightEngine, RunSummary, StepStatus } from './engine';
+import { PlaywrightDebugger } from './debug';
+import { EngineError, PlaywrightEngine, RunPlan, RunSummary, StepStatus } from './engine';
+import { addSourceMaps } from './featureMap';
 import { RunRequest } from './language';
 import { slashed } from './workspaceIndex';
 
@@ -174,19 +177,52 @@ interface ActiveRun {
   stop: () => void;
 }
 
-/** Start outcome: `ok`, or the reason the run did not start (shown to the user). */
-export type StartOutcome = { ok: true; label: string } | { ok: false; message: string };
+/** How a run ended. */
+export interface RunDone {
+  summary: RunFinished;
+  /** The JSON report; empty when Playwright wrote none. */
+  report: string;
+  cancelled: boolean;
+  /** Why npx or the debugger could not start. */
+  error?: string;
+}
+
+export interface RunOptions {
+  debug?: boolean;
+  /** Further scenarios of the same feature, run together with the requested one. */
+  names?: string[];
+  onOutput?: (text: string) => void;
+  /** Keeps the step colours of other features (a later run of the same batch). */
+  keepColours?: boolean;
+  /** Started by the test controller, which reports it itself. */
+  fromTests?: boolean;
+}
+
+/** A run that has started, as the test controller follows it. */
+export interface StartedRun {
+  request: RunRequest;
+  done: Promise<RunDone>;
+  stop(): void;
+  onOutput(listener: (text: string) => void): void;
+}
+
+/** Start outcome: the run, or the reason it did not start (shown to the user). */
+export type StartOutcome = { ok: true; label: string; run: StartedRun } | { ok: false; message: string };
 
 export class PlaywrightRunner implements vscode.Disposable {
   private readonly active = new Map<string, ActiveRun>();
   private readonly finished = new vscode.EventEmitter<RunFinished>();
   /** Fires when a run has ended and its report is read (the panel shows it). */
   readonly onDidFinish = this.finished.event;
+  private readonly started = new vscode.EventEmitter<StartedRun>();
+  /** Fires for a run the test controller did not start (a lens, the panel or a command). */
+  readonly onDidStart = this.started.event;
 
   constructor(
     private readonly engine: PlaywrightEngine,
     private readonly decorations: RunDecorations,
     private readonly storageDir: () => string,
+    private readonly debuggers: PlaywrightDebugger,
   ) {}
 
   /** The scenario or feature of the most recent run that is still running. */
@@ -208,7 +244,7 @@ export class PlaywrightRunner implements vscode.Disposable {
   }
 
   /** Starts the run in a terminal. Returns at once; the run continues in the terminal. */
-  async start(request: RunRequest): Promise<StartOutcome> {
+  async start(request: RunRequest, options: RunOptions = {}): Promise<StartOutcome> {
     if (!vscode.workspace.isTrusted) {
       // Not awaited: the panel must get its reply while the notification is open.
       void vscode.window
@@ -226,9 +262,16 @@ export class PlaywrightRunner implements vscode.Disposable {
     const root = folder.uri.fsPath;
     const config = nearestPlaywrightConfig(root, request.path);
     const reporterPath = this.writeStepReporter();
-    let plan;
+    let plan: RunPlan;
     try {
-      plan = this.engine.plan(request.kind, request.name, slashed(request.path), config ?? '', slashed(root), reporterPath);
+      const planFor = (name: string) =>
+        this.engine.plan(request.kind, name, slashed(request.path), config ?? '', slashed(root), reporterPath);
+      plan = planFor(request.name);
+      if (options.names?.length) {
+        const grep = [plan.grep, ...options.names.map(name => planFor(name).grep)].join('|');
+        plan.playwrightArgs[plan.playwrightArgs.indexOf('--grep') + 1] = grep;
+        plan.label = `${1 + options.names.length} scenarios`;
+      }
     } catch (error) {
       return { ok: false, message: error instanceof EngineError ? error.message : String(error) };
     }
@@ -245,8 +288,11 @@ export class PlaywrightRunner implements vscode.Disposable {
       // A run that crashes must not read the previous report: a missing one reads as empty.
     }
     const cwd = path.dirname(config);
-    this.spawnRun({ id: plan.id, label: plan.label, path: request.path, cwd, reportPath, steps: [plan.bddgenArgs, plan.playwrightArgs] });
-    return { ok: true, label: plan.label };
+    const run = this.spawnRun({ id: plan.id, label: plan.label, request, folder, cwd, reportPath, plan, options });
+    if (!options.fromTests) {
+      this.started.fire(run);
+    }
+    return { ok: true, label: plan.label, run };
   }
 
   /** Writes the step reporter next to the reports. Returns its path, or null when it cannot be written. */
@@ -261,22 +307,37 @@ export class PlaywrightRunner implements vscode.Disposable {
   }
 
   /** Runs `npx bddgen`, then `npx playwright test`, in one terminal; stops at the first failure. */
-  private spawnRun(run: { id: string; label: string; path: string; cwd: string; reportPath: string; steps: string[][] }): void {
+  private spawnRun(run: {
+    id: string;
+    label: string;
+    request: RunRequest;
+    folder: vscode.WorkspaceFolder;
+    cwd: string;
+    reportPath: string;
+    plan: RunPlan;
+    options: RunOptions;
+  }): StartedRun {
     // On Windows npx is a .cmd file, so the command goes through the shell; arguments are quoted for it.
     const windows = process.platform === 'win32';
     const quote = (arg: string) => (windows && /[\s"&|<>^()]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg);
-    const commandLine = run.steps.map(args => `npx ${args.map(quote).join(' ')}`).join(' && ');
+    const { debug, onOutput } = run.options;
+    // A paused test must not run into its timeout, and one worker keeps the stops in order.
+    const testArgs = debug ? [...run.plan.playwrightArgs, '--workers=1', '--timeout=0', '--retries=0'] : run.plan.playwrightArgs;
+    const commandLine = [run.plan.bddgenArgs, testArgs].map(args => `npx ${args.map(quote).join(' ')}`).join(' && ');
     let stopping = false;
-    let current: ReturnType<typeof spawnInOwnGroup> | undefined;
+    let stopCurrent: (() => void) | undefined;
     const stop = () => {
       if (stopping) {
         return;
       }
       stopping = true;
       pty.notice(`\nPlaywright BDD: stopping the run...\n`);
-      if (current) {
-        stopProcessTree(current);
-      }
+      stopCurrent?.();
+    };
+    const listeners = onOutput ? [onOutput] : [];
+    const output = (text: string) => {
+      pty.write(text);
+      listeners.forEach(listener => listener(text));
     };
     const pty = new RunTerminal(stop);
     const terminal = vscode.window.createTerminal({ name: `Playwright BDD: ${run.label}`, pty });
@@ -284,66 +345,96 @@ export class PlaywrightRunner implements vscode.Disposable {
     pty.notice(`${DIM}$ ${commandLine}${RESET}\n`);
     this.active.set(run.id, { id: run.id, label: run.label, stop });
 
-    const env: NodeJS.ProcessEnv = { ...process.env, ...FORCE_COLOR_ENV, PLAYWRIGHT_JSON_OUTPUT_NAME: run.reportPath };
+    const extra = { ...FORCE_COLOR_ENV, PLAYWRIGHT_JSON_OUTPUT_NAME: run.reportPath };
+    const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
     delete env.NO_COLOR;
 
-    const execute = async (): Promise<{ code: number | null; error?: string }> => {
-      for (const args of run.steps) {
-        if (stopping) {
-          return { code: null };
+    type Exit = { code: number | null; error?: string };
+    const spawn = (args: string[]) =>
+      new Promise<Exit>(resolve => {
+        const child = spawnInOwnGroup('npx', args.map(quote), { cwd: run.cwd, env, shell: windows });
+        stopCurrent = () => stopProcessTree(child);
+        child.stdout?.on('data', (chunk: Buffer) => output(chunk.toString()));
+        child.stderr?.on('data', (chunk: Buffer) => output(chunk.toString()));
+        child.on('error', (err: Error) => resolve({ code: null, error: err.message }));
+        child.on('close', (code: number | null) => resolve({ code }));
+      });
+
+    const underDebugger = async (): Promise<Exit> => {
+      try {
+        for (const file of addSourceMaps(run.cwd)) {
+          pty.notice(`Playwright BDD: no line table in ${file}; set \`sourceMaps: true\` for breakpoints in its feature.\n`);
         }
-        const outcome = await new Promise<{ code: number | null; error?: string }>(resolve => {
-          const child = spawnInOwnGroup('npx', args.map(quote), { cwd: run.cwd, env, shell: windows });
-          current = child;
-          child.stdout?.on('data', (chunk: Buffer) => pty.write(chunk.toString()));
-          child.stderr?.on('data', (chunk: Buffer) => pty.write(chunk.toString()));
-          child.on('error', (err: Error) => resolve({ code: null, error: err.message }));
-          child.on('close', (code: number | null) => resolve({ code }));
-        });
-        current = undefined;
-        if (outcome.error !== undefined) {
-          return outcome;
-        }
-        if (outcome.code !== 0) {
-          return outcome;
-        }
+      } catch (error) {
+        pty.notice(`Playwright BDD: feature breakpoints may not be hit: ${String(error)}\n`);
       }
-      return { code: 0 };
+      const session = this.debuggers.launch({
+        folder: run.folder,
+        cwd: run.cwd,
+        args: testArgs,
+        env: { ...extra, NO_COLOR: null },
+        name: `Playwright BDD: ${run.label}`,
+        onOutput: output,
+      });
+      stopCurrent = () => session.stop();
+      // The debugger does not report an exit code; the report tells whether the run passed.
+      const { error } = await session.done;
+      return { code: null, error };
     };
 
-    void execute().then(outcome => {
+    const execute = async (): Promise<Exit> => {
+      const generated = await spawn(run.plan.bddgenArgs);
+      if (stopping || generated.error !== undefined || generated.code !== 0) {
+        return generated;
+      }
+      return debug ? underDebugger() : spawn(testArgs);
+    };
+
+    const done = execute().then(outcome => {
+      stopCurrent = undefined;
       pty.finish();
       this.active.delete(run.id);
+      let report = '';
+      try {
+        report = fs.readFileSync(run.reportPath, 'utf8');
+      } catch {
+        // No report: the run failed before Playwright wrote one.
+      }
+      const summary = this.engine.results(report);
+      let exit = outcome.code;
+      if (debug && exit === null && report) {
+        exit = summary.failed > 0 || summary.error ? 1 : 0;
+      }
+      const cancelled = stopping || (debug === true && !report && exit === null && outcome.error === undefined);
       if (outcome.error !== undefined) {
-        const message = `could not start npx: ${outcome.error}`;
-        pty.notice(`\nPlaywright BDD: ${message}\nMake sure Node.js is on the PATH.\n`);
+        const message = `could not start ${debug ? 'the run' : 'npx'}: ${outcome.error}`;
+        output(`\nPlaywright BDD: ${message}\nMake sure Node.js is on the PATH.\n`);
         void vscode.window.showErrorMessage(`Playwright BDD: ${message}`);
-      } else if (stopping) {
+      } else if (cancelled) {
         pty.notice('Playwright BDD: the run was cancelled.\n');
       } else {
-        pty.notice(`\n${DIM}Playwright BDD: exit code ${outcome.code}${RESET}\n`);
+        pty.notice(`\n${DIM}Playwright BDD: exit code ${exit}${RESET}\n`);
       }
-      this.finish(run, outcome.code);
+      const finished: RunFinished = { ...summary, exit, scenario: run.label };
+      this.paint(run.request.path, run.options.keepColours === true);
+      this.finished.fire(finished);
+      return { summary: finished, report, cancelled, error: outcome.error };
     });
+
+    return { request: run.request, done, stop, onOutput: listener => listeners.push(listener) };
   }
 
-  /** Reads the run's report, paints its feature and tells the panel (`run_exited` in src/lib.rs). */
-  private finish(run: { path: string; label: string; reportPath: string }, exit: number | null): void {
-    let report = '';
-    try {
-      report = fs.readFileSync(run.reportPath, 'utf8');
-    } catch {
-      // No report: the run failed before Playwright wrote one.
+  /** Paints the run's feature with the step colours of its report (`run_exited` in src/lib.rs). */
+  private paint(featurePath: string, keepColours: boolean): void {
+    if (!keepColours) {
+      this.decorations.clear();
     }
-    const summary = this.engine.results(report);
-    this.decorations.clear();
     try {
-      const text = fs.readFileSync(run.path, 'utf8');
-      this.decorations.set(run.path, this.engine.statuses(text));
+      const text = fs.readFileSync(featurePath, 'utf8');
+      this.decorations.set(featurePath, this.engine.statuses(text));
     } catch {
       // The feature file is gone; nothing to paint.
     }
-    this.finished.fire({ ...summary, exit, scenario: run.label });
   }
 
   dispose(): void {
@@ -352,5 +443,6 @@ export class PlaywrightRunner implements vscode.Disposable {
     }
     this.active.clear();
     this.finished.dispose();
+    this.started.dispose();
   }
 }

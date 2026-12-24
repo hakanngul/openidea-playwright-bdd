@@ -18,7 +18,8 @@ async function main(): Promise<void> {
   const fixtureSource = path.join(path.resolve(__dirname, '..', '..', '..'), 'test', 'fixtures', 'sample-playwright');
 
   // Tests open and format files, so they work on a copy of the sample project.
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'playwright-bdd-it-'));
+  // The real path: the debugger matches breakpoints by path, and macOS's temp folder is a symlink.
+  const workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'playwright-bdd-it-')));
   const fixture = path.join(workDir, 'sample-playwright');
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'pwbdd-'));
   if (process.env.PLAYWRIGHT_BDD_UNTRUSTED) {

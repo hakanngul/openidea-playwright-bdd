@@ -8,7 +8,7 @@ import * as vscode from 'vscode';
 import type { PlaywrightBddApi } from '../../../src/extension';
 import type { RunFinished } from '../../../src/runner';
 
-const EXTENSION_ID = 'hakanngul.playwright-bdd';
+const EXTENSION_ID = 'testfly.playwright-bdd';
 
 function fixturePath(): string {
   const fixture = process.env.PLAYWRIGHT_BDD_FIXTURE;
@@ -77,6 +77,30 @@ suite('Playwright BDD extension', () => {
     const unmatched = await openFeature('unmatched.feature');
     const none = (await vscode.commands.executeCommand('vscode.executeDefinitionProvider', unmatched.uri, new vscode.Position(2, 6))) as vscode.Location[];
     assert.deepEqual(none, [], 'an undefined step has no definition');
+  });
+
+  const codeLens = (value: boolean | undefined) =>
+    vscode.workspace.getConfiguration('playwrightBdd').update('codeLens', value, vscode.ConfigurationTarget.Global);
+
+  test('no lens is shown by default; the codeLens setting brings them back', async () => {
+    const doc = await openFeature('shop.feature');
+    const off = (await vscode.commands.executeCommand('vscode.executeCodeLensProvider', doc.uri)) as vscode.CodeLens[];
+    assert.deepEqual(off, []);
+    await codeLens(true);
+  });
+
+  test('the features and scenarios are tests, with their lines, for the gutter icons', async () => {
+    await api.tests.discover();
+    const items = api.tests.controller.items;
+    const shop = items.get(vscode.Uri.file(featureFile()).toString());
+    assert.ok(shop, 'shop.feature is a test');
+    assert.equal(shop.label, 'Shop basket');
+    assert.equal(shop.range?.start.line, 0);
+    const scenarios: [string, number | undefined][] = [];
+    shop.children.forEach(child => scenarios.push([child.label, child.range?.start.line]));
+    scenarios.sort((a, b) => Number(a[1]) - Number(b[1]));
+    assert.equal(scenarios.length, 3);
+    assert.ok(scenarios.every(([, line]) => line !== undefined && line > 0));
   });
 
   test('a Run Feature lens and a Run lens on each scenario are offered', async () => {
@@ -161,6 +185,105 @@ suite('Playwright BDD extension', () => {
     assert.ok(!vscode.window.terminals.some(terminal => terminal.name.startsWith('Playwright BDD:')), 'no run terminal was created');
   });
 
+  // A .feature file can have another language id: the Cucumber extension's `cucumber` language, or a
+  // files.associations entry. The features must not depend on the language id, and must not appear twice.
+  test('a feature file under another language id keeps its lenses and definitions, once each', async () => {
+    const doc = await openFeature('shop.feature');
+    await codeLens(true);
+    await vscode.languages.setTextDocumentLanguage(doc, 'plaintext');
+    try {
+      const lenses = await waitFor('the lenses', async () => {
+        const found = (await vscode.commands.executeCommand('vscode.executeCodeLensProvider', doc.uri)) as vscode.CodeLens[] | undefined;
+        return found && found.length > 0 ? found : undefined;
+      });
+      const titles = lenses.map(lens => lens.command?.title);
+      assert.equal(titles.filter(title => title === '▶ Run Feature').length, 1, 'one Run Feature lens');
+      assert.equal(titles.filter(title => title === '▶ Run').length, 3, 'one Run lens per scenario');
+      const definitions = (await vscode.commands.executeCommand('vscode.executeDefinitionProvider', doc.uri, new vscode.Position(3, 6))) as vscode.Location[];
+      assert.equal(definitions.length, 1, 'one definition for the step');
+      assert.equal(definitions[0].uri.fsPath, path.join(fixturePath(), 'steps', 'shop.ts'));
+    } finally {
+      await vscode.languages.setTextDocumentLanguage(doc, 'gherkin');
+      await codeLens(undefined);
+    }
+  });
+
+  // bddgen writes TypeScript into the project (the header names the feature it came from). Its calls
+  // look like step calls, and must not be indexed as step definitions.
+  test('bddgen output is not indexed as step definitions', async () => {
+    const generated = path.join(fixturePath(), 'tests', 'shop.feature.spec.js');
+    fs.mkdirSync(path.dirname(generated), { recursive: true });
+    fs.writeFileSync(
+      generated,
+      [
+        '// Generated from: features/shop.feature',
+        'import { test } from "../steps/fixtures.ts";',
+        "test('A generated scenario', async ({ Given }) => {",
+        "  await Given('I open the shop', null);",
+        '});',
+        '',
+      ].join('\n'),
+    );
+    try {
+      const doc = await openFeature('shop.feature');
+      await vscode.commands.executeCommand('playwrightBdd.refresh');
+      const locations = (await vscode.commands.executeCommand('vscode.executeDefinitionProvider', doc.uri, new vscode.Position(3, 6))) as vscode.Location[];
+      assert.deepEqual(
+        locations.map(location => location.uri.fsPath),
+        [path.join(fixturePath(), 'steps', 'shop.ts')],
+        'only the project\'s step file defines the step',
+      );
+    } finally {
+      fs.rmSync(generated, { force: true });
+      await vscode.commands.executeCommand('playwrightBdd.refresh');
+    }
+  });
+
+  // A shared step library in an installed package (e.g. registerCommonSteps) defines steps while the
+  // project also has its own. The big framework package sorts before it and must not use up the file
+  // limit of the package scan.
+  const packageTest = process.env.PLAYWRIGHT_BDD_RUN ? test.skip : test;
+  packageTest('a step defined only in an installed package is found next to the project\'s own steps', async () => {
+    const root = fixturePath();
+    const manifest = path.join(root, 'package.json');
+    const original = fs.readFileSync(manifest, 'utf8');
+    const feature = path.join(root, 'features', 'library.feature');
+    const write = (file: string, text: string) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text);
+    };
+    const modules = path.join(root, 'node_modules');
+    const json = JSON.parse(original) as { devDependencies?: Record<string, string> };
+    json.devDependencies = { ...json.devDependencies, 'playwright-bdd': '1.0.0', 'shared-steps': '1.0.0' };
+    write(manifest, JSON.stringify(json));
+    write(path.join(modules, 'playwright-bdd', 'package.json'), '{"main":"f0.js"}');
+    for (let i = 0; i < 250; i++) {
+      write(path.join(modules, 'playwright-bdd', `f${i}.js`), `import './f${i + 1}.js';\n`);
+    }
+    write(path.join(modules, 'shared-steps', 'package.json'), '{"main":"steps.js"}');
+    write(path.join(modules, 'shared-steps', 'steps.js'), "Then('the response status is {int}', s);\nGiven('I open the shop', o);\n");
+    write(feature, 'Feature: Library\n  Scenario: Shared\n    Then the response status is 401\n    Given I open the shop\n');
+    const definitionsAt = async (doc: vscode.TextDocument, line: number) => {
+      const found = (await vscode.commands.executeCommand('vscode.executeDefinitionProvider', doc.uri, new vscode.Position(line, 6))) as vscode.Location[];
+      return found.map(location => location.uri.fsPath);
+    };
+    try {
+      await vscode.commands.executeCommand('playwrightBdd.refresh');
+      const doc = await openFeature('library.feature');
+      assert.deepEqual(await definitionsAt(doc, 2), [path.join(modules, 'shared-steps', 'steps.js')]);
+      assert.deepEqual(await definitionsAt(doc, 3), [path.join(root, 'steps', 'shop.ts')], 'the project\'s definition wins over the package\'s');
+    } finally {
+      fs.writeFileSync(manifest, original);
+      fs.rmSync(modules, { recursive: true, force: true });
+      fs.rmSync(feature, { force: true });
+      await vscode.commands.executeCommand('playwrightBdd.refresh');
+    }
+  });
+
+  test('the lens setting is restored', async () => {
+    await codeLens(undefined);
+  });
+
   test('Refresh Step Index rebuilds the definitions and the markers', async () => {
     const doc = await openFeature('shop.feature');
     await vscode.commands.executeCommand('playwrightBdd.refresh');
@@ -208,5 +331,165 @@ suite('Playwright BDD extension', () => {
       summary.tests[0].steps.map(step => step.status),
       ['passed', 'failed'],
     );
+  });
+
+  /** Records what every test run reports, by scenario name. */
+  function recordResults() {
+    const results: [string, string][] = [];
+    const controller = api.tests.controller;
+    const create = controller.createTestRun.bind(controller);
+    let ended!: () => void;
+    const done = new Promise<void>(resolve => (ended = resolve));
+    controller.createTestRun = (...args: Parameters<typeof create>) => {
+      const run = create(...args);
+      return new Proxy(run, {
+        get(target, key) {
+          const value = Reflect.get(target, key) as unknown;
+          if (typeof value !== 'function') {
+            return value;
+          }
+          return (...given: unknown[]) => {
+            if (key === 'passed' || key === 'failed' || key === 'errored' || key === 'skipped') {
+              results.push([(given[0] as vscode.TestItem).label, key]);
+            }
+            const out = (value as (...a: unknown[]) => unknown).apply(target, given);
+            if (key === 'end') {
+              ended();
+            }
+            return out;
+          };
+        },
+      });
+    };
+    return { results, done, restore: () => (controller.createTestRun = create) };
+  }
+
+  async function cursorOn(line: number): Promise<vscode.TextDocument> {
+    const doc = await openFeature('shop.feature');
+    const editor = vscode.window.activeTextEditor!;
+    editor.selection = new vscode.Selection(line, 4, line, 4);
+    return doc;
+  }
+
+  const lineOf = (text: string) =>
+    fs.readFileSync(featureFile(), 'utf8').split('\n').findIndex(line => line.trim() === text);
+
+  test('a breakpoint can be toggled in the gutter of a feature file', async () => {
+    await cursorOn(3);
+    const before = vscode.debug.breakpoints.length;
+    await vscode.commands.executeCommand('editor.debug.action.toggleBreakpoint');
+    await waitFor('the breakpoint', async () => (vscode.debug.breakpoints.length === before + 1 ? true : undefined), 5000);
+    await vscode.commands.executeCommand('editor.debug.action.toggleBreakpoint');
+    await waitFor('its removal', async () => (vscode.debug.breakpoints.length === before ? true : undefined), 5000);
+  });
+
+  runTest('the Run profile runs the scenario at the cursor and reports its result', async () => {
+    await api.tests.discover();
+    await cursorOn(lineOf('Scenario: Removing the apples'));
+    const recorded = recordResults();
+    try {
+      await vscode.commands.executeCommand('testing.runAtCursor');
+      await recorded.done;
+    } finally {
+      recorded.restore();
+    }
+    assert.deepEqual(recorded.results, [['Removing the apples', 'passed']]);
+  });
+
+  runTest('running the feature reports every scenario', async () => {
+    await cursorOn(0);
+    const recorded = recordResults();
+    try {
+      await vscode.commands.executeCommand('testing.runAtCursor');
+      await recorded.done;
+    } finally {
+      recorded.restore();
+    }
+    assert.deepEqual(recorded.results.map(([, state]) => state).sort(), ['failed', 'passed', 'passed']);
+  });
+
+  runTest('a run started by the command is reported to the tests too', async () => {
+    const recorded = recordResults();
+    try {
+      await runScenario('Breaking the basket');
+      await recorded.done;
+    } finally {
+      recorded.restore();
+    }
+    assert.deepEqual(recorded.results, [['Breaking the basket', 'failed']]);
+  });
+
+  /** Debugs the scenario at `line` and returns where the debugger stopped, continuing each time. */
+  async function debugScenario(line: number, stopAtFirst = false) {
+    const stops: { path: string; line: number }[] = [];
+    let output = '';
+    const tracker = vscode.debug.registerDebugAdapterTrackerFactory('pwa-node', {
+      createDebugAdapterTracker: session => ({
+        onDidSendMessage: (message: { type: string; event?: string; body?: { threadId?: number; output?: string; category?: string } }) => {
+          if (message.type !== 'event') {
+            return;
+          }
+          if (message.event === 'output' && message.body?.category === 'stdout') {
+            output += message.body.output;
+          }
+          if (message.event === 'stopped') {
+            const threadId = message.body!.threadId;
+            void (async () => {
+              const trace = (await session.customRequest('stackTrace', { threadId, startFrame: 0, levels: 1 })) as {
+                stackFrames: { line: number; source?: { path?: string } }[];
+              };
+              stops.push({ path: trace.stackFrames[0].source?.path ?? '', line: trace.stackFrames[0].line - 1 });
+              await (stopAtFirst ? vscode.debug.stopDebugging(session.parentSession ?? session) : session.customRequest('continue', { threadId }));
+            })();
+          }
+        },
+      }),
+    });
+    await cursorOn(line);
+    const recorded = recordResults();
+    try {
+      await vscode.commands.executeCommand('testing.debugAtCursor');
+      await recorded.done;
+    } finally {
+      recorded.restore();
+      tracker.dispose();
+    }
+    return { stops, output, results: recorded.results };
+  }
+
+  runTest('the Debug profile stops at a breakpoint on a feature step and in its step definition', async () => {
+    await api.tests.discover();
+    const step = lineOf('Then the basket is broken');
+    assert.ok(step > 0, 'the fixture has the step');
+    const definition = path.join(fixturePath(), 'steps', 'shop.ts');
+    const body = fs.readFileSync(definition, 'utf8').split('\n').findIndex(text => text.includes('throw new Error'));
+    const breakpoints = [
+      new vscode.SourceBreakpoint(new vscode.Location(vscode.Uri.file(featureFile()), new vscode.Position(step, 0))),
+      new vscode.SourceBreakpoint(new vscode.Location(vscode.Uri.file(definition), new vscode.Position(body, 0))),
+    ];
+    vscode.debug.addBreakpoints(breakpoints);
+    try {
+      const { stops, output, results } = await debugScenario(lineOf('Scenario: Breaking the basket'));
+      console.log(`      stops: ${stops.map(stop => `${path.basename(stop.path)}:${stop.line + 1}`).join(', ')}`);
+      assert.deepEqual(stops[0], { path: featureFile(), line: step }, 'stopped on the feature line first');
+      assert.ok(stops.some(stop => stop.path === definition && stop.line === body), 'and in the step definition');
+      assert.match(output, /Breaking the basket/, 'the output reached the debug session');
+      assert.deepEqual(results, [['Breaking the basket', 'failed']]);
+    } finally {
+      vscode.debug.removeBreakpoints(breakpoints);
+    }
+  });
+
+  runTest('stopping a paused debug session ends the test run without a result', async () => {
+    const step = lineOf('Then the basket is broken');
+    const breakpoint = new vscode.SourceBreakpoint(new vscode.Location(vscode.Uri.file(featureFile()), new vscode.Position(step, 0)));
+    vscode.debug.addBreakpoints([breakpoint]);
+    try {
+      const { stops, results } = await debugScenario(lineOf('Scenario: Breaking the basket'), true);
+      assert.equal(stops.length, 1);
+      assert.deepEqual(results, [['Breaking the basket', 'skipped']]);
+    } finally {
+      vscode.debug.removeBreakpoints([breakpoint]);
+    }
   });
 });

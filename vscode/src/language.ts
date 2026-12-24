@@ -1,5 +1,5 @@
-// Editor features for feature files: go to definition from a step, the step line markers, the Run
-// lenses and the Gherkin formatter. Each provider asks the engine (the plugin's own logic) and maps
+// Editor features for feature files: go to definition from a step, the step line markers, the
+// optional Run lenses and the Gherkin formatter. Each provider asks the engine (the plugin's own logic) and maps
 // its result to VS Code types.
 
 import * as vscode from 'vscode';
@@ -7,10 +7,18 @@ import { PlaywrightEngine } from './engine';
 import { WorkspaceIndex } from './workspaceIndex';
 
 export const GHERKIN = 'gherkin';
+/**
+ * Where the navigation and lens providers apply: the gherkin language, and any `.feature` file
+ * whatever its language id (the Cucumber extension's `cucumber` language, or a files.associations
+ * entry). One selector with both filters registers each provider once, so a gherkin file gets one
+ * set of results.
+ */
+export const FEATURE_FILES: vscode.DocumentSelector = [{ language: GHERKIN }, { pattern: '**/*.feature' }];
 export const RUN_FEATURE = 'playwrightBdd.runFeature';
 export const RUN_SCENARIO = 'playwrightBdd.runScenario';
 export const OPEN_LOCATION = 'playwrightBdd.openLocation';
 export const FORMAT_SETTING = 'formatOnSave';
+export const LENS_SETTING = 'codeLens';
 
 /** The plugin's formatter is on unless its setting is turned off. */
 export function formatOnSaveEnabled(): boolean {
@@ -68,11 +76,20 @@ export class StepDefinitionProvider implements vscode.DefinitionProvider {
   }
 }
 
-export class RunLensProvider implements vscode.CodeLensProvider {
+/** The text Run lenses, off unless the `playwrightBdd.codeLens` setting turns them on. */
+export class RunLensProvider implements vscode.CodeLensProvider, vscode.Disposable {
+  private readonly changes = new vscode.EventEmitter<void>();
+  readonly onDidChangeCodeLenses = this.changes.event;
+  private readonly watch = vscode.workspace.onDidChangeConfiguration(event => {
+    if (event.affectsConfiguration(`playwrightBdd.${LENS_SETTING}`)) {
+      this.changes.fire();
+    }
+  });
+
   constructor(private readonly engine: PlaywrightEngine) {}
 
   provideCodeLenses(doc: vscode.TextDocument): vscode.CodeLens[] {
-    if (!isFeature(doc)) {
+    if (!isFeature(doc) || !vscode.workspace.getConfiguration('playwrightBdd', doc.uri).get<boolean>(LENS_SETTING, false)) {
       return [];
     }
     return this.engine.lenses(doc.uri.fsPath, doc.getText()).map(lens => {
@@ -86,6 +103,11 @@ export class RunLensProvider implements vscode.CodeLensProvider {
         ? new vscode.CodeLens(range, { title: '▶ Run Feature', command: RUN_FEATURE, arguments: [request] })
         : new vscode.CodeLens(range, { title: '▶ Run', command: RUN_SCENARIO, arguments: [request] });
     });
+  }
+
+  dispose(): void {
+    this.watch.dispose();
+    this.changes.dispose();
   }
 }
 

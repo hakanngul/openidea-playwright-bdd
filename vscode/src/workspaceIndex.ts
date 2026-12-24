@@ -1,16 +1,14 @@
 // The step-definition index of one workspace folder (`Main::definitions` in src/lib.rs). Project
-// files are read with the VS Code file API; the matching is the engine's. When the project has no
-// definitions of its own, the step definitions of installed packages are read from their
-// package.json entry points and relative imports, as src/packages.rs does.
+// files are read with the VS Code file API; the matching is the engine's. The step definitions of
+// installed packages are read too (packageSteps.ts).
 
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { PlaywrightEngine } from './engine';
+import { scanPackages } from './packageSteps';
 
-/** Limits from src/lib.rs and src/packages.rs. */
+/** Limit from src/lib.rs. */
 const MAX_TS_FILES = 4000;
-const MAX_PACKAGES = 40;
-const MAX_PACKAGE_FILES = 200;
 
 const decoder = new TextDecoder();
 
@@ -85,52 +83,16 @@ export class WorkspaceIndex implements vscode.Disposable {
       .map(uri => ({ uri, rel: slashed(path.relative(folder.uri.fsPath, uri.fsPath)) }))
       .filter(({ rel }) => !rel.includes('/dist/') && !rel.endsWith('.d.ts') && !rel.startsWith('dist/'))
       .sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
-    let count = 0;
-    for (const { uri } of files) {
+    const imported = new Set<string>();
+    for (const { uri, rel } of files) {
       const text = await readText(uri);
-      if (text !== undefined) {
-        count += this.engine.scan(slashed(uri.fsPath), text);
+      // bddgen output (the generated spec files) is not a place where steps are defined.
+      if (text !== undefined && !this.engine.isGenerated(rel, text)) {
+        this.engine.scan(slashed(uri.fsPath), text);
+        this.engine.importedPackages(text).forEach(name => imported.add(name));
       }
     }
-    if (count === 0) {
-      await this.scanPackages(root);
-    }
-  }
-
-  /** Step definitions of installed packages (`package_definitions` in src/packages.rs). */
-  private async scanPackages(root: string): Promise<void> {
-    const manifest = await readText(vscode.Uri.file(`${root}/package.json`));
-    if (manifest === undefined) {
-      return;
-    }
-    const seen = new Set<string>();
-    for (const name of this.engine.dependencies(manifest).slice(0, MAX_PACKAGES)) {
-      const dir = `${root}/node_modules/${name}`;
-      const meta = await readText(vscode.Uri.file(`${dir}/package.json`));
-      if (meta === undefined) {
-        continue;
-      }
-      const queue = this.engine.entryFiles(meta, dir);
-      while (queue.length > 0) {
-        const file = queue.pop() as string;
-        if (seen.size >= MAX_PACKAGE_FILES || seen.has(file)) {
-          continue;
-        }
-        seen.add(file);
-        const text = await readText(vscode.Uri.file(file));
-        if (text === undefined) {
-          continue;
-        }
-        this.engine.scan(file, text);
-        for (const spec of this.engine.imports(text)) {
-          for (const candidate of this.engine.resolve(file, spec)) {
-            if (!seen.has(candidate)) {
-              queue.push(candidate);
-            }
-          }
-        }
-      }
-    }
+    await scanPackages(this.engine, root, imported, file => readText(vscode.Uri.file(file)));
   }
 
   dispose(): void {

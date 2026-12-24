@@ -1,13 +1,17 @@
 // Playwright BDD for VS Code: from a Gherkin step to its Given/When/Then definition in a TypeScript
-// project, the step markers and Run lenses, the BDD panel, and running a scenario or feature. The
+// project, the step markers, the run icons (Testing API), the BDD panel, and running or debugging a scenario or
+// feature. The
 // parsing, matching, formatting and report logic is the plugin's Rust code, compiled to WebAssembly
 // (engine/) and shared with the OpenIDEA plugin.
 
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { keepBreakpointsOnSteps } from './breakpoints';
+import { PlaywrightDebugger } from './debug';
 import { PlaywrightEngine } from './engine';
 import {
+  FEATURE_FILES,
   GHERKIN,
   GherkinFormatter,
   isFeature,
@@ -22,6 +26,7 @@ import {
 } from './language';
 import { PlaywrightPanel, VIEW_ID } from './panel';
 import { PlaywrightRunner, RunDecorations, RunFinished } from './runner';
+import { PlaywrightTests } from './testing';
 import { WorkspaceIndex } from './workspaceIndex';
 
 const COMMANDS = {
@@ -32,6 +37,8 @@ const COMMANDS = {
 /** The extension's API, for tests: the event a run fires when it has ended and its report is read. */
 export interface PlaywrightBddApi {
   readonly onDidFinishRun: vscode.Event<RunFinished>;
+  /** The test controller, and a way to wait for the first discovery of the feature files. */
+  readonly tests: PlaywrightTests;
 }
 
 export function activate(context: vscode.ExtensionContext): PlaywrightBddApi {
@@ -44,7 +51,10 @@ export function activate(context: vscode.ExtensionContext): PlaywrightBddApi {
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   };
-  const runner = new PlaywrightRunner(engine, decorations, storageDir);
+  const debuggers = new PlaywrightDebugger();
+  const runner = new PlaywrightRunner(engine, decorations, storageDir, debuggers);
+  const tests = new PlaywrightTests(engine, runner);
+  const lenses = new RunLensProvider(engine);
   const markers = new StepMarkers(engine, index, vscode.Uri.joinPath(context.extensionUri, 'media', 'step.svg'));
   const panel = new PlaywrightPanel(context.extensionUri, engine, index, runner);
 
@@ -54,8 +64,14 @@ export function activate(context: vscode.ExtensionContext): PlaywrightBddApi {
     runner,
     markers,
     panel,
-    vscode.languages.registerDefinitionProvider(GHERKIN, new StepDefinitionProvider(engine, index)),
-    vscode.languages.registerCodeLensProvider(GHERKIN, new RunLensProvider(engine)),
+    debuggers,
+    tests,
+    lenses,
+    keepBreakpointsOnSteps(engine),
+    vscode.languages.registerDefinitionProvider(FEATURE_FILES, new StepDefinitionProvider(engine, index)),
+    vscode.languages.registerCodeLensProvider(FEATURE_FILES, lenses),
+    // The formatter stays with the gherkin language: a file under another language id keeps that
+    // language's own formatter (the Cucumber extension's, when it is the chosen one).
     vscode.languages.registerDocumentFormattingEditProvider(GHERKIN, new GherkinFormatter(engine)),
     vscode.window.registerWebviewViewProvider(VIEW_ID, panel, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.window.onDidChangeActiveTextEditor(() => markers.schedule(0)),
@@ -83,7 +99,7 @@ export function activate(context: vscode.ExtensionContext): PlaywrightBddApi {
 
   // The first scan runs in the background; the markers fill in when it finishes.
   void markers.refreshVisible();
-  return { onDidFinishRun: runner.onDidFinish };
+  return { onDidFinishRun: runner.onDidFinish, tests };
 }
 
 /** Rebuilds the step index (the Refresh command) and tells the user, as the plugin does. */

@@ -24,6 +24,8 @@ pub mod format;
 pub mod results;
 #[path = "../../../src/package_paths.rs"]
 pub mod package_paths;
+#[path = "../../../src/generated.rs"]
+pub mod generated;
 
 pub mod features;
 
@@ -120,7 +122,8 @@ fn handle(state: &mut State, req: &Value) -> Result<Value, String> {
             Ok(json!({}))
         }
         "scan" => {
-            let count = state.scan(&path, &text);
+            let fallback = req.get("package").and_then(Value::as_bool).unwrap_or(false);
+            let count = state.scan(&path, &text, fallback);
             Ok(json!({ "count": count }))
         }
         "definitions" => {
@@ -134,6 +137,7 @@ fn handle(state: &mut State, req: &Value) -> Result<Value, String> {
             Ok(state.tree(&files_of(req), running.as_deref()))
         }
         "results" => Ok(state.set_results(&text_of(req, "report"))),
+        "stepLines" => Ok(json!({ "lines": gherkin::steps(&text).iter().map(|step| step.line).collect::<Vec<_>>() })),
         "statuses" => Ok(json!({ "statuses": state.statuses(&text) })),
         "format" => {
             let settings = format::FormatSettings {
@@ -144,6 +148,12 @@ fn handle(state: &mut State, req: &Value) -> Result<Value, String> {
         }
         "plan" => features::plan(req),
         "reporter" => Ok(json!({ "source": features::STEP_REPORTER_SOURCE })),
+        "generated" => Ok(json!({ "generated": generated::is_generated(&path, &text) })),
+        "importedPackages" => Ok(json!({ "names": package_paths::imported_packages(&text) })),
+        "packages" => {
+            let imported = req["imported"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+            Ok(json!({ "names": package_paths::scan_order(&text, &imported), "maxFiles": package_paths::MAX_FILES }))
+        }
         "dependencies" => Ok(json!({ "names": package_paths::dependencies(&text) })),
         "entryFiles" => Ok(json!({ "files": package_paths::entry_files(&text, &text_of(req, "dir")) })),
         "imports" => Ok(json!({ "specs": package_paths::relative_imports(&text) })),

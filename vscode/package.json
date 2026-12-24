@@ -1,9 +1,9 @@
 {
   "name": "playwright-bdd",
   "displayName": "Playwright BDD",
-  "description": "Gherkin step navigation for Playwright BDD TypeScript projects: jump from a feature step to its Given/When/Then definition, see the matches in the BDD panel, and run a scenario or a feature from the editor.",
-  "version": "0.1.1",
-  "publisher": "hakanngul",
+  "description": "Gherkin step navigation for Playwright BDD TypeScript projects: jump from a feature step to its Given/When/Then definition, see the matches in the BDD panel, and run or debug a scenario or a feature from the editor gutter, with breakpoints in feature files.",
+  "version": "0.2.0",
+  "publisher": "testfly",
   "license": "Apache-2.0",
   "author": {
     "name": "Hakan Gül"
@@ -153,9 +153,23 @@
           "default": true,
           "title": "Format .feature files",
           "description": "Formats Gherkin files with the plugin's formatter (indentation, aligned tables, at most one blank line) when a format command runs. When off, Format Document leaves .feature files unchanged. Format on save also needs editor.formatOnSave for Gherkin and this extension chosen as the formatter."
+        },
+        "playwrightBdd.codeLens": {
+          "type": "boolean",
+          "default": false,
+          "title": "Run CodeLens",
+          "description": "Shows ▶ Run text above Feature and Scenario lines in feature files. The run icons in the gutter do not depend on it."
         }
       }
-    }
+    },
+    "breakpoints": [
+      {
+        "language": "gherkin"
+      },
+      {
+        "language": "cucumber"
+      }
+    ]
   },
   "scripts": {
     "build:engine": "cargo build --manifest-path engine/Cargo.toml --target wasm32-unknown-unknown --release && node scripts/copy-engine.mjs",
@@ -163,7 +177,7 @@
     "build:ext": "node esbuild.mjs",
     "build": "npm run build:engine && npm run build:assets && npm run build:ext",
     "test:engine": "cargo test --manifest-path engine/Cargo.toml",
-    "test:unit": "npm run build && tsc -p tsconfig.test.json && node --test out-test/test/unit/bridge.test.js out-test/test/unit/buildProcess.test.js out-test/test/unit/panelHtml.test.js",
+    "test:unit": "npm run build && tsc -p tsconfig.test.json && node --test out-test/test/unit/bridge.test.js out-test/test/unit/buildProcess.test.js out-test/test/unit/debugLaunch.test.js out-test/test/unit/generated.test.js out-test/test/unit/packageSteps.test.js out-test/test/unit/panelHtml.test.js out-test/test/unit/testing.test.js",
     "test:integration": "npm run build && tsc -p tsconfig.test.json && node out-test/test/integration/runTest.js",
     "test": "npm run test:engine && npm run test:unit && npm run test:integration",
     "typecheck": "tsc --noEmit",

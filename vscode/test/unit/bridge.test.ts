@@ -156,3 +156,13 @@ test('package helpers: dependencies, entry files, relative imports and resolutio
 test('a bad request is an error, not a crash', () => {
   assert.throws(() => engine.request('no-such-op'), EngineError);
 });
+
+test('only step lines take a breakpoint', () => {
+  const feature = [
+    '@tag', 'Feature: Shop', '  # a comment', '', '  Background:', '    Given a shop',
+    '  Scenario: Adding', '    When I add', '      """', '      Then not a step', '      """',
+    '  Scenario Outline: Many', '    Then <n> items', '      | a |', '    Examples:', '      | n |', '      | 1 |',
+  ].join('\n');
+  assert.deepEqual(engine.stepLines(feature), [5, 7, 12]);
+  assert.deepEqual(engine.stepLines('# language: tr\nÖzellik: Giriş\n  Senaryo: x\n    Diyelim ki giriş\n    Ve devam\n'), [3, 4]);
+});

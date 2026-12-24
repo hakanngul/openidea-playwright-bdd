@@ -5,6 +5,7 @@
 
 use crate::format::{FormatSettings, format_feature};
 use crate::gherkin;
+use crate::package_paths::prefer_own;
 use crate::pattern::Pattern;
 use crate::results::{self, StepStatus, TestResult};
 use crate::ts_steps;
@@ -41,6 +42,8 @@ pub struct Def {
     pub line: u32,
     pub column: u32,
     pub pattern: Pattern,
+    /// Found in an installed package; used only when no project definition matches.
+    pub fallback: bool,
 }
 
 /// What a run selects in a feature file (`Target` in `src/lib.rs`).
@@ -85,11 +88,11 @@ impl State {
 
     /// Adds the definitions of one file (`read_definitions` in `src/lib.rs`). Returns how many
     /// were found in this file.
-    pub fn scan(&mut self, path: &str, text: &str) -> usize {
+    pub fn scan(&mut self, path: &str, text: &str, fallback: bool) -> usize {
         let found = ts_steps::step_definitions(text);
         let count = found.len();
         for def in found {
-            self.defs.push(Def { path: path.to_owned(), line: def.line, column: def.column, pattern: def.pattern });
+            self.defs.push(Def { path: path.to_owned(), line: def.line, column: def.column, pattern: def.pattern, fallback });
         }
         count
     }
@@ -116,9 +119,10 @@ impl State {
             .collect()
     }
 
-    /// The definitions whose pattern matches a step text (`matching` in `src/lib.rs`).
+    /// The definitions whose pattern matches a step text (`matching` in `src/lib.rs`): the
+    /// project's own ones, or those of installed packages when it has none for this step.
     fn matching(&self, text: &str) -> Vec<&Def> {
-        self.defs.iter().filter(|def| def.pattern.matches(text)).collect()
+        prefer_own(self.defs.iter().filter(|def| def.pattern.matches(text)), |def| def.fallback)
     }
 
     /// The feature tree with every step's matches (`Main::tree` in `src/lib.rs`).
@@ -390,6 +394,7 @@ mod tests {
         state.scan(
             "/p/steps/login.ts",
             "import { createBdd } from 'playwright-bdd';\nconst { When } = createBdd(test);\nWhen('{string} parolasıyla giriş yaparsam', async () => {});\n",
+            false,
         );
         let feature = "Özellik: Giriş\n  Senaryo: x\n    Eğer ki \"demo-pass\" parolasıyla giriş yaparsam\n";
         let found = state.definitions(feature, 2);
@@ -401,7 +406,7 @@ mod tests {
     #[test]
     fn the_tree_counts_steps_and_matches() {
         let mut state = State::default();
-        state.scan("/p/steps/a.ts", "Given('a', () => {});\n");
+        state.scan("/p/steps/a.ts", "Given('a', () => {});\n", false);
         let files = vec![("/p/features/a.feature".to_owned(), "Feature: F\n  Scenario: x\n    Given a\n    Then nothing\n".to_owned())];
         let tree = state.tree(&files, None);
         let payload = &tree["payload"];

@@ -27,6 +27,40 @@ export const THEME = `:root {
   --openidea-font-ui: var(--vscode-font-family);
 }`;
 
+/**
+ * The Run buttons (`button.run` in web/index.html) are filled green blocks in the plugin's page. In
+ * VS Code they are quiet icon buttons: a small green play glyph, no fill, the toolbar hover colour,
+ * and a focus ring for the keyboard. The page's own <style> comes after this one, so the selector
+ * repeats the class to out-specify its `button.run` rules.
+ */
+export const RUN_BUTTONS = `button.run.run {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--vscode-testing-iconPassed, #3fb950);
+  font-size: 9px;
+  line-height: 1;
+}
+button.run.run:hover {
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+  filter: none;
+}
+button.run.run:active {
+  background: var(--vscode-toolbar-activeBackground, rgba(128, 128, 128, 0.3));
+}
+button.run.run:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #0078d4);
+  outline-offset: -1px;
+}`;
+
 /** The content security policy of the page: its own scripts (by nonce) and the extension's images. */
 export function contentSecurityPolicy(cspSource: string, nonce: string): string {
   return [
@@ -43,7 +77,7 @@ export function renderPanelHtml(template: string, cspSource: string, nonce: stri
     throw new Error('the panel page has no <head> or no script to attach to');
   }
   return template
-    .replace('<head>', `<head>\n<meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(cspSource, nonce)}">\n<style>${THEME}</style>`)
+    .replace('<head>', `<head>\n<meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(cspSource, nonce)}">\n<style>${THEME}\n${RUN_BUTTONS}</style>`)
     .replace('<script>', `<script nonce="${nonce}">${BRIDGE}</script>\n<script nonce="${nonce}">`);
 }
 

@@ -32,6 +32,26 @@ test('the page colours come from the VS Code theme', () => {
   assert.ok(html.includes('--openidea-font-mono: var(--vscode-editor-font-family);'));
 });
 
+test('the Run buttons are quiet icon buttons in the theme, with a visible focus ring', () => {
+  const html = renderPanelHtml(template, 'vscode-webview://x', 'N');
+  const style = html.slice(html.indexOf('<style>'), html.indexOf('</style>'));
+  assert.match(style, /button\.run\.run \{[^}]*background: transparent;/, 'no filled background');
+  assert.match(style, /button\.run\.run \{[^}]*color: var\(--vscode-testing-iconPassed/, 'a muted green from the theme');
+  assert.match(style, /button\.run\.run:hover \{[^}]*var\(--vscode-toolbar-hoverBackground/, 'the toolbar hover colour');
+  assert.match(style, /button\.run\.run:focus-visible \{[^}]*var\(--vscode-focusBorder/, 'a keyboard focus ring');
+});
+
+test('the Run button override comes after the theme and out-specifies the page\'s button.run rules', () => {
+  const html = renderPanelHtml(template, 'vscode-webview://x', 'N');
+  const theme = html.indexOf(':root {\n  --openidea-bg');
+  const override = html.indexOf('button.run.run {');
+  assert.ok(theme > 0 && override > theme, 'the override is in the injected style, after the theme');
+  // The page's own <style> comes after the injected one, so the override needs a higher specificity:
+  // button.run.run (0,2,1) beats button.run (0,1,1), and its hover (0,3,1) beats button.run:hover (0,2,1).
+  assert.ok(html.indexOf('button.run:hover {') > override, 'the page style comes later in the document');
+  assert.ok(html.includes('button.run.run:hover {'));
+});
+
 test('the page itself is unchanged apart from the inserted parts', () => {
   const html = renderPanelHtml(template, 'vscode-webview://x', 'N');
   assert.ok(html.includes("if (api) api.onMessage(onReply);"));
