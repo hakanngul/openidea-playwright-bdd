@@ -9,6 +9,7 @@
 
 mod format;
 mod gherkin;
+mod package_paths;
 mod packages;
 mod pattern;
 mod results;
